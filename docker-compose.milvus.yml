@@ -1,0 +1,16 @@
+# 本地 Milvus standalone（与当前容器版本一致：v3.0.7）
+# 启动：docker compose -f docker-compose.milvus.yml up -d
+# 如果已经通过其它 compose / 容器运行 Milvus，可跳过本文件。
+services:
+  milvus:
+    image: milvusdb/milvus:v3.0.7
+    command: ["milvus", "run", "standalone"]
+    ports:
+      - "19530:19530"
+      - "9091:9091"
+      - "2379:2379"
+    volumes:
+      - milvusdata:/var/lib/milvus
+
+volumes:
+  milvusdata:

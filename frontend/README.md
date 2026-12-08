@@ -1,36 +1,33 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Agent Portfolio · 前端
 
-## Getting Started
+Next.js 单页聊天演示，调用后端 `POST /chat`。
 
-First, run the development server:
+## 运行
 
 ```bash
+npm install
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+打开 <http://localhost:3000>。
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## 与后端联调
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+`next.config.ts` 把 `/api/*` 重写到后端，浏览器不直接跨域：
 
-## Learn More
+- 默认后端地址：`http://127.0.0.1:8001`
+- 用环境变量覆盖：`BACKEND_URL=http://127.0.0.1:8000 npm run dev`
+- 后端端口以根目录 `.env` 的 `PORT` 为准，两边保持一致
 
-To learn more about Next.js, take a look at the following resources:
+请求体：`{ "message": "...", "session_id": "web-demo" }`
+响应体：`{ "answer": "...", "session_id": "web-demo" }`
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+会话历史保存在后端进程内，刷新页面后继续用同一个 `session_id` 仍能接上上下文；
+后端重启则清空。
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+## 登录
 
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+- 未启用 OIDC：后端返回匿名用户，页面直接可聊天。
+- 启用 OIDC：点「登录」→ `/api/auth/login` → IdP → 回调 → 会话 Cookie。
+- 通过前端登录时，后端 `OIDC_REDIRECT_URI` 要设为
+  `http://localhost:3000/api/auth/callback`（`/api/*` 会代理到后端），并在 IdP 中登记。

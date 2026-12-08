@@ -1,0 +1,73 @@
+"""FastAPI 依赖：把 HTTP 请求转换成 service 需要的对象。
+
+测试里可以用 `app.dependency_overrides[...]` 替换其中任意一个依赖。
+"""
+
+from collections.abc import AsyncIterator
+from typing import Annotated
+
+from fastapi import Depends, HTTPException, Request
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from agent_portfolio.agent.runtime import get_chat_graph
+from agent_portfolio.core.config import settings
+from agent_portfolio.core.exceptions import AuthenticationError
+from agent_portfolio.schemas import UserInfo
+from agent_portfolio.services.chat import ChatService
+from agent_portfolio.services.rate_limit import RateLimiter, RateLimitResult
+
+ANONYMOUS_USER = UserInfo(sub="anonymous", name="Anonymous")
+
+
+def current_user(request: Request) -> UserInfo:
+    """从签名 session cookie 恢复用户；未登录时按配置决定放行或 401。"""
+    data = request.session.get("user")
+    if isinstance(data, dict):
+        return UserInfo.model_validate(data)
+    if settings.effective_auth_required:
+        raise AuthenticationError("未登录")
+    return ANONYMOUS_USER
+
+
+async def db_session(request: Request) -> AsyncIterator[AsyncSession | None]:
+    """未配置 DATABASE_URL 时 yield None，调用方自行跳过持久化。"""
+    factory = getattr(request.app.state, "db_session_factory", None)
+    if factory is None:
+        yield None
+        return
+    async with factory() as session:
+        yield session
+
+
+def rate_limiter(request: Request) -> RateLimiter:
+    return RateLimiter(
+        getattr(request.app.state, "redis", None),
+        limit=settings.rate_limit_requests,
+        window_seconds=settings.rate_limit_window_seconds,
+    )
+
+
+async def rate_limit(
+    request: Request,
+    user: Annotated[UserInfo, Depends(current_user)],
+    limiter: Annotated[RateLimiter, Depends(rate_limiter)],
+) -> RateLimitResult:
+    """按用户限流；匿名用户退化为按客户端 IP 限流。"""
+    if user.sub == ANONYMOUS_USER.sub:
+        client = request.client.host if request.client else "unknown"
+        key = f"rl:chat:ip:{client}"
+    else:
+        key = f"rl:chat:user:{user.sub}"
+
+    result = await limiter.check(key)
+    if not result.allowed:
+        raise HTTPException(
+            status_code=429,
+            detail="请求过于频繁，请稍后再试",
+            headers={"Retry-After": str(result.retry_after)},
+        )
+    return result
+
+
+def chat_service() -> ChatService:
+    return ChatService(get_chat_graph())

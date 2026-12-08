@@ -1,3 +1,3 @@
-"""Agent Portfolio：LangGraph 智能体 + FastAPI 服务。"""
+"""Agent Portfolio：LangGraph 演示 + FastAPI 服务骨架。"""
 
 __version__ = "0.1.0"

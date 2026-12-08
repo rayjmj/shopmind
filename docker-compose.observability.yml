@@ -1,0 +1,11 @@
+# 本地可观测性一体化环境：Grafana LGTM（Loki + Grafana + Tempo + Mimir）
+# 启动：docker compose -f docker-compose.observability.yml up -d
+# Grafana: http://localhost:3000（默认 admin / admin）
+services:
+  otel-lgtm:
+    image: grafana/otel-lgtm:latest
+    ports:
+      - "3000:3000" # Grafana
+      - "4317:4317" # OTLP gRPC
+      - "4318:4318" # OTLP HTTP（本项目使用）
+    restart: unless-stopped

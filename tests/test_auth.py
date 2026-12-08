@@ -1,87 +1,85 @@
-"""鉴权与会话命名空间的回归测试（不调用真实模型）。"""
+"""OIDC 登录与鉴权依赖测试（不连接真实 IdP）。"""
 
 import pytest
+from fastapi.responses import RedirectResponse
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 
-from agent_portfolio.api import main as api
-from agent_portfolio.auth.deps import build_thread_id
-from agent_portfolio.auth.models import User
-from agent_portfolio.auth.users import get_user
-from agent_portfolio.config import settings
-
-
-class FakeGraph:
-    """替身：只记录调用参数，不做真实推理。"""
-
-    def __init__(self) -> None:
-        self.calls: list[dict] = []
-
-    async def astream(self, inputs, config=None):
-        self.calls.append({"inputs": inputs, "config": config})
-        yield {"agent": {"messages": [_FakeMessage("好")]}}
+from agent_portfolio.core.config import settings
+from agent_portfolio.core.exceptions import AuthenticationError
+from agent_portfolio.core.oidc import oidc
+from agent_portfolio.main import app
+from agent_portfolio.services.auth import user_from_claims
 
 
-class _FakeMessage:
-    def __init__(self, content: str) -> None:
-        self.content = content
+def test_login_without_oidc_returns_503():
+    with TestClient(app) as client:
+        assert client.get("/auth/login").status_code == 503
 
 
-@pytest.fixture
-def client(monkeypatch):
-    fake = FakeGraph()
+def test_me_returns_anonymous_in_dev():
+    with TestClient(app) as client:
+        resp = client.get("/auth/me")
 
-    async def fake_get_graph():
-        return fake
-
-    # /run 现在通过 get_graph() 按需编译图（含 MCP 发现），测试里整体替换
-    monkeypatch.setattr(api, "get_graph", fake_get_graph)
-    monkeypatch.setattr(settings, "auth_required", False)
-    with TestClient(api.app) as c:
-        c.fake_graph = fake
-        yield c
-
-
-def test_login_sets_session_and_me(client):
-    resp = client.post("/auth/login", json={"user_id": "u001"})
     assert resp.status_code == 200
-    assert resp.json()["role"] == "customer"
-
-    me = client.get("/auth/me")
-    assert me.json()["user_id"] == "u001"
+    assert resp.json()["sub"] == "anonymous"
 
 
-def test_login_unknown_user(client):
-    assert client.post("/auth/login", json={"user_id": "u999"}).status_code == 404
-
-
-def test_analyst_cannot_use_customer_endpoint(client):
-    client.post("/auth/login", json={"user_id": "a001"})
-    resp = client.post("/run", json={"question": "我的订单到哪了"})
-    assert resp.status_code == 403
-
-
-def test_thread_id_is_namespaced_per_user_and_module(client):
-    client.post("/auth/login", json={"user_id": "u001"})
-    client.post("/run", json={"question": "我的订单到哪了", "session_id": "s1"})
-
-    thread_id = client.fake_graph.calls[0]["config"]["configurable"]["thread_id"]
-    assert thread_id == "u001:customer:s1"
-
-
-def test_anonymous_falls_back_to_demo_user_in_dev(client):
-    resp = client.post("/run", json={"question": "你好"})
-    assert resp.status_code == 200
-    thread_id = client.fake_graph.calls[0]["config"]["configurable"]["thread_id"]
-    assert thread_id.startswith("u001:customer:")
-
-
-def test_auth_required_blocks_anonymous(client, monkeypatch):
+def test_auth_required_blocks_chat(monkeypatch):
     monkeypatch.setattr(settings, "auth_required", True)
-    assert client.post("/run", json={"question": "你好"}).status_code == 401
-    assert client.get("/auth/me").status_code == 401
+
+    with TestClient(app) as client:
+        resp = client.post("/chat", json={"message": "你好"})
+
+    assert resp.status_code == 401
+    assert resp.headers["WWW-Authenticate"] == "Bearer"
 
 
-def test_build_thread_id_defaults_empty_session():
-    user = get_user("u002")
-    assert user is not None
-    assert build_thread_id(user, "analyst", "") == "u002:analyst:default"
+def test_callback_sets_session_and_logout_clears_it(monkeypatch):
+    monkeypatch.setattr(settings, "oidc_issuer", "https://idp.example")
+    monkeypatch.setattr(settings, "oidc_client_id", "agent-portfolio")
+    monkeypatch.setattr(settings, "oidc_client_secret", SecretStr("secret"))
+
+    async def fake_access_token(_request):
+        return {
+            "userinfo": {
+                "sub": "u1",
+                "name": "张三",
+                "email": "zhangsan@example.com",
+            }
+        }
+
+    monkeypatch.setattr(oidc, "authorize_access_token", fake_access_token)
+
+    with TestClient(app) as client:
+        resp = client.get("/auth/callback", follow_redirects=False)
+        assert resp.status_code == 303
+
+        me = client.get("/auth/me")
+        assert me.json()["sub"] == "u1"
+
+        assert client.post("/auth/logout").json() == {"ok": True}
+        # OIDC 启用后默认要求登录
+        assert client.get("/auth/me").status_code == 401
+
+
+def test_login_redirects_when_oidc_enabled(monkeypatch):
+    monkeypatch.setattr(settings, "oidc_issuer", "https://idp.example")
+    monkeypatch.setattr(settings, "oidc_client_id", "agent-portfolio")
+    monkeypatch.setattr(settings, "oidc_client_secret", SecretStr("secret"))
+
+    async def fake_redirect(_request):
+        return RedirectResponse("https://idp.example/authorize", status_code=302)
+
+    monkeypatch.setattr(oidc, "authorize_redirect", fake_redirect)
+
+    with TestClient(app) as client:
+        resp = client.get("/auth/login", follow_redirects=False)
+
+    assert resp.status_code == 302
+    assert resp.headers["location"] == "https://idp.example/authorize"
+
+
+def test_user_from_claims_requires_sub():
+    with pytest.raises(AuthenticationError):
+        user_from_claims({"name": "没有 sub"})

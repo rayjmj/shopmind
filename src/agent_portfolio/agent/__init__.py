@@ -1,1 +1,4 @@
-"""智能体层：LangGraph 图编排与工具定义。"""
+"""智能体层：state / prompts / nodes / tools / graphs / runtime。
+
+依赖方向：runtime → graphs → nodes → prompts / state，禁止反向依赖。
+"""

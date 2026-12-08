@@ -10,6 +10,12 @@
 - 故意留空：正文暂不写任何规则，只用这段 HTML 注释说明用途，避免空文件让人误解。
 - 想启用时，删除这段注释，直接写 Markdown 正文即可；注释内容不会进入 Copilot 上下文。
 
+## 仓库现状（脚手架阶段）
+- 后端链路：FastAPI → Service → LangGraph → 模型；已接入 OIDC、PostgreSQL、Redis 限流与 Langfuse。
+- `mcp/`、`prompts/`、`rag/`、`skills/` 已移除；需要时从 git 历史恢复
+  （`git show 02fd33e:<path>`），不要凭空重建。auth/db 已按新分层重新实现。
+- 业务计划见 `docs/roadmap.md`，动手前先读。
+
 ## 目录边界（重要）
 `.github/` 只放**辅助开发**资产，运行时不加载：
 
@@ -17,24 +23,29 @@
 |---|---|---|
 | `.github/copilot-instructions.md` | 本文件，IDE 全局指令 | Copilot Chat / Agent |
 | `.github/skills/` | 开发技能（如 `skill-creator`），按 `SKILL.md` 描述触发 | IDE 里的 AI 编程助手 |
+| `.github/workflows/` | CI（后端测试/镜像、前端构建/部署） | GitHub Actions |
 
-应用运行时用到的资产全部在 Python 包内：
+应用运行时用到的代码全部在 `src/agent_portfolio/`：
 
-| 路径 | 是什么 | 谁消费 |
-|---|---|---|
-| `src/agent_portfolio/prompts/` | 节点调用模型前渲染的 System Message 模板（`{变量}` + LangChain 模板） | 业务模型 |
-| `src/agent_portfolio/skills/` | `@tool` 函数，经 function calling 由模型选择、`ToolNode` 执行 | LangGraph 运行时 |
-| `src/agent_portfolio/mcp/` | 读仓库根 `.mcp.json`，把 MCP 服务动态转成同一套工具 | LangGraph 运行时 |
-| `.mcp.json` | MCP 服务清单（stdio / http 通用写法），IDE 与本项目共用 | 运行时 + IDE |
+| 路径 | 是什么 |
+|---|---|
+| `main.py` | 应用组装：`create_app()` |
+| `api/` | 依赖注入、异常映射、请求上下文中间件与路由（`routers/`） |
+| `services/` | 应用层用例编排（不依赖 FastAPI） |
+| `repositories/` + `db/` | SQLAlchemy 模型与数据库读写 |
+| `migrations/` | Alembic 迁移脚本（`uv run alembic upgrade head`） |
+| `agent/` | `state.py` + `prompts.py` + `nodes/` + `graphs/` + `tools/` + `runtime.py` |
+| `core/` | `config.py`、`checkpointer.py`、`database.py`、`exceptions.py`、`langfuse.py`、`lifespan.py`、`logging.py`、`oidc.py`、`redis.py`、`telemetry.py` |
+| `schemas/` | Pydantic 请求 / 响应模型 |
 
-两者互不替代：`.github/` 约束「怎么改这个仓库的代码」，包内资产约束「应用怎么回答用户」。
+两者互不替代：`.github/` 约束「怎么改这个仓库的代码」，`src/` 决定「应用怎么运行」。
 
 ## 建议填写的内容（写之前先想清楚，越具体越有效）
-1. 项目概览：电商智能客服 Agent，FastAPI + LangGraph + DeepSeek + Qdrant + PostgreSQL。
-2. 常用命令：`uv run agent-portfolio serve --reload`、`uv run agent-portfolio seed`、`uv run pytest`。
+1. 项目概览：LangGraph 智能体脚手架，FastAPI + DeepSeek + （后续）Milvus + PostgreSQL。
+2. 常用命令：`uv run agent-portfolio serve --reload`、`uv run pytest`。
 3. 编码约定：类型注解、pydantic 校验、`user_id` 只从会话注入、禁止 text2sql。
 4. 边界与禁区：不提交 `.env`、不真实支付/物流、不新增未使用依赖、改动前先读 `docs/roadmap.md`。
-5. 验证要求：改完跑 `pytest` 与 `get_errors`，新增行为补测试。
+5. 验证要求：改完跑 `uv run pytest` 与 `get_errors`，新增行为补测试。
 
 ## 书写格式
 - 纯 Markdown，无 frontmatter。

@@ -1,0 +1,128 @@
+"""集中配置：环境变量与 .env 归一到 Settings，导入时校验一次。
+
+字段名自动映射同名大写环境变量，例如 openai_api_key ← OPENAI_API_KEY。
+"""
+
+from pydantic import Field, SecretStr, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+DEV_SESSION_SECRET = "dev-only-change-me"
+
+
+def _secret_value(value: SecretStr | None) -> str | None:
+    """空字符串统一当作未配置，避免把 SecretStr("") 当成有效值。"""
+    if value is None:
+        return None
+    return value.get_secret_value().strip() or None
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env", env_file_encoding="utf-8", extra="ignore"
+    )
+
+    # 运行环境：local / staging / production，用于日志与追踪资源标签
+    environment: str = "local"
+    log_level: str = "INFO"
+
+    # 对话模型：任何 OpenAI 兼容接口（DeepSeek / 通义千问 / OpenAI）都能用
+    openai_api_key: SecretStr = SecretStr("")
+    openai_base_url: str = "https://api.deepseek.com/v1"
+    chat_model: str = "deepseek-chat"
+
+    # 可观测性：留空即关闭，不产生外部连接
+    sentry_dsn: SecretStr | None = None
+    otel_exporter_otlp_endpoint: str | None = None
+    otel_service_name: str = "agent-portfolio"
+    otel_traces_sample_ratio: float = Field(default=0.1, ge=0.0, le=1.0)
+
+    # 服务
+    host: str = "127.0.0.1"
+    port: int = 8000
+    shutdown_timeout_seconds: int = 30
+
+    # 认证 / OIDC
+    session_secret: SecretStr = SecretStr(DEV_SESSION_SECRET)
+    cookie_secure: bool = False
+    auth_required: bool | None = None
+    oidc_issuer: str | None = None
+    oidc_client_id: str | None = None
+    oidc_client_secret: SecretStr | None = None
+    oidc_scopes: str = "openid email profile"
+    oidc_redirect_uri: str = "http://127.0.0.1:8000/auth/callback"
+    frontend_url: str = "http://localhost:3000"
+
+    # PostgreSQL（业务数据 + Alembic）；留空则不启用
+    database_url: SecretStr | None = None
+
+    # Milvus 向量库；留空则不启用
+    milvus_uri: str | None = None
+    milvus_token: SecretStr | None = None
+    milvus_collection: str = "knowledge"
+
+    # Redis / 限流；留空则不做限流
+    redis_url: str | None = None
+    rate_limit_requests: int = 30
+    rate_limit_window_seconds: int = 60
+
+    # Langfuse（LLM 观测）；public/secret 必须成对出现
+    langfuse_public_key: SecretStr | None = None
+    langfuse_secret_key: SecretStr | None = None
+    langfuse_host: str = "https://cloud.langfuse.com"
+
+    @property
+    def has_api_key(self) -> bool:
+        """密钥留空时仍可导入应用（方便跑测试），真正调用模型前再报错。"""
+        return _secret_value(self.openai_api_key) is not None
+
+    @property
+    def oidc_enabled(self) -> bool:
+        return bool(
+            self.oidc_issuer
+            and self.oidc_client_id
+            and _secret_value(self.oidc_client_secret)
+        )
+
+    @property
+    def effective_auth_required(self) -> bool:
+        """未显式配置时，启用 OIDC 即默认要求登录。"""
+        return self.oidc_enabled if self.auth_required is None else self.auth_required
+
+    @property
+    def database_dsn(self) -> str | None:
+        """统一转换成 asyncpg 驱动，兼容常见的 postgresql:// 写法。"""
+        dsn = _secret_value(self.database_url)
+        if dsn is None:
+            return None
+        for prefix in ("postgresql://", "postgres://"):
+            if dsn.startswith(prefix):
+                return "postgresql+asyncpg://" + dsn.removeprefix(prefix)
+        return dsn
+
+    @property
+    def milvus_enabled(self) -> bool:
+        return bool(self.milvus_uri)
+
+    @property
+    def langfuse_enabled(self) -> bool:
+        return bool(
+            _secret_value(self.langfuse_public_key)
+            and _secret_value(self.langfuse_secret_key)
+        )
+
+    @model_validator(mode="after")
+    def _check_auth_and_secrets(self) -> "Settings":
+        if self.oidc_enabled and (
+            self.session_secret.get_secret_value() == DEV_SESSION_SECRET
+        ):
+            raise ValueError("启用 OIDC 时必须配置 SESSION_SECRET，不能使用开发默认值")
+        if self.auth_required and not self.oidc_enabled:
+            raise ValueError("AUTH_REQUIRED=true 需要同时配置 OIDC_ISSUER/CLIENT_ID/CLIENT_SECRET")
+        if bool(_secret_value(self.langfuse_public_key)) != bool(
+            _secret_value(self.langfuse_secret_key)
+        ):
+            raise ValueError("LANGFUSE_PUBLIC_KEY 与 LANGFUSE_SECRET_KEY 必须同时配置")
+        return self
+
+
+settings = Settings()

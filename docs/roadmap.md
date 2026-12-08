@@ -12,7 +12,7 @@
 |---|---|
 | 业务场景 | 电商客服：售前咨询、订单物流、退换货、投诉、兜底转人工 |
 | 核心能力 | 意图路由 + 5 个业务工具 + 政策 RAG + 多轮记忆 + 高风险动作人工审批 |
-| 技术栈 | FastAPI + LangGraph + DeepSeek(chat) + 百炼 Embedding + Qdrant + PostgreSQL |
+| 技术栈 | FastAPI + LangGraph + DeepSeek(chat) + 百炼 Embedding + Milvus + PostgreSQL |
 | 验收标准 | 见 [§3 各周 DoD](#3-三周日程) 与 [§4 指标](#4-验收指标) |
 | 交付物 | 可运行服务 + Next.js 聊天页 + 评测报告 + 架构图 + README + 3 段面试故事 |
 
@@ -43,7 +43,7 @@
                     └───┬──────────┬──────────┬──────────────┘
                         │          │          │
               ┌─────────▼──┐ ┌─────▼──────┐ ┌─▼──────────────────┐
-              │ Qdrant     │ │ Postgres   │ │ Postgres           │
+              │ Milvus     │ │ Postgres   │ │ Postgres           │
               │ products   │ │ products   │ │ checkpoints        │
               │ policies   │ │ orders     │ │ store              │
               │            │ │ tickets    │ │                    │
@@ -60,65 +60,80 @@
 
 ---
 
-## 2. 目标目录结构
+## 2. 当前目录结构（脚手架）
+
+> 当前仓库只保留「HTTP → LangGraph → 模型」的最小链路，先跑通再逐步加业务。
+> 目标架构见 §1；下面✅表示已落地，⏳表示按 Week 1-3 计划补回。
 
 ```
 agent-portfolio/
-├── docs/
-│   ├── roadmap.md              ← 本文件
-│   ├── architecture.md         ← 架构图 + 关键决策记录（ADR）
-│   └── eval-report.md          ← 评测报告（面试演示核心）
+├── .github/workflows/
+│   ├── backend-ci.yml          ← ✅ 后端测试 + Docker 构建推送
+│   └── frontend-ci.yml         ← ✅ 前端 lint/build + Vercel 部署
+├── frontend/                   ← ✅ Next.js 聊天页（/api/* 代理到后端）
 ├── src/agent_portfolio/
-│   ├── config.py               ← 配置中心（含 SESSION_SECRET / AUTH_REQUIRED）
-│   ├── cli.py                  ← 加 seed / ingest / eval 子命令
-│   ├── prompts/                ← ✅ 运行时提示词（节点渲染后作为 SystemMessage 发给模型）
-│   │   ├── system.md           ← 主 System Message（变量：company_name / current_date / tool_names）
-│   │   ├── router.md           ← 意图路由（变量：question / history）
-│   │   └── __init__.py         ← LangChain 模板加载与渲染
-│   ├── skills/                 ← ✅ 运行时技能（@tool，经 function calling 调用）
-│   │   ├── __init__.py         ← 注册表 LOCAL_SKILLS + aget_skills()（含 MCP 合并）
-│   │   ├── knowledge_base.py   ← search_knowledge_base
-│   │   └── calculator.py       ← calculator
-│   ├── mcp/                    ← ✅ MCP 接入（.mcp.json → LangChain 工具）
-│   │   ├── config.py           ← 兼容 Claude Code / Cline / JetBrains 写法
-│   │   └── client.py           ← 按需连接、单服务超时降级、工具打来源标记
-│   ├── auth/                   ← ✅ 已落地：身份与授权
-│   │   ├── models.py           ← User(id, name, role)
-│   │   ├── users.py            ← 演示用户表（Phase 1 迁移到 Postgres）
-│   │   └── deps.py             ← current_user / require_role / build_thread_id
+│   ├── main.py                 ← ✅ create_app()：组装路由与异常处理
+│   ├── cli.py                  ← ✅ uv run agent-portfolio serve
 │   ├── api/
-│   │   └── main.py             ← /auth/*、/run、/chat(SSE)、/approvals
-│   ├── agents/                 ← 每个业务模块一个独立图，互不污染
-│   │   ├── customer/           ← 客服模块（Week 1-3 全部工作）
-│   │   │   ├── graph.py        ← 主图 + router + 子图
-│   │   │   ├── state.py        ← intent / user_id / order_ctx
-│   │   │   ├── router.py       ← 意图分类
-│   │   │   └── tools/
-│   │   │       ├── catalog.py  ← search_products
-│   │   │       ├── orders.py   ← get_orders / get_refund_status
-│   │   │       ├── policy.py   ← ask_policy
-│   │   │       └── service.py  ← create_ticket / escalate_to_human
-│   │   └── analyst/            ← 问数模块（Phase 2，见 §9）
+│   │   ├── deps.py             ← ✅ 用户 / DB / 限流 / 服务依赖
+│   │   ├── errors.py           ← ✅ 异常 → HTTP 状态码
+│   │   ├── middleware.py       ← ✅ request_id + 访问日志
+│   │   └── routers/
+│   │       ├── __init__.py     ← ✅ api_router 聚合
+│   │       ├── auth.py         ← ✅ OIDC 登录 / 回调 / 登出 / me
+│   │       ├── chat.py         ← ✅ POST /chat
+│   │       └── health.py       ← ✅ GET /health
+│   ├── services/
+│   │   ├── auth.py             ← ✅ claims → UserInfo
+│   │   ├── chat.py             ← ✅ 一轮对话 + Langfuse 元数据
+│   │   └── rate_limit.py       ← ✅ Redis Lua 滑动窗口
+│   ├── agent/
+│   │   ├── state.py            ← ✅ ChatState（messages + add_messages）
+│   │   ├── prompts.py          ← ✅ System Message 构造
+│   │   ├── nodes/chat.py       ← ✅ 模型节点
+│   │   ├── graphs/chat.py      ← ✅ START → chat → END
+│   │   ├── tools/              ← ⏳ 工具注册表（当前为空）
+│   │   └── runtime.py          ← ✅ 图单例 / 线程安全编译 / reset
+│   ├── core/
+│   │   ├── config.py           ← ✅ 环境变量 / .env
+│   │   ├── checkpointer.py     ← ✅ 会话记忆（当前 InMemorySaver）
+│   │   ├── database.py         ← ✅ async engine / session factory
+│   │   ├── exceptions.py       ← ✅ AppError / ConfigurationError / AuthenticationError
+│   │   ├── langfuse.py         ← ✅ LLM 追踪 client + callback
+│   │   ├── lifespan.py         ← ✅ 资源创建与释放
+│   │   ├── logging.py          ← ✅ structlog JSON + trace_id
+│   │   ├── oidc.py             ← ✅ Authlib OIDC 客户端
+│   │   ├── redis.py            ← ✅ Redis 客户端
+│   │   └── telemetry.py        ← ✅ OTel 链路 + Sentry
+│   ├── repositories/
+│   │   └── users.py            ← ✅ 用户幂等 upsert
 │   ├── db/
-│   │   ├── models.py           ← users / products / orders / tickets
-│   │   ├── queries.py          ← 参数化查询（客服侧禁止 text2sql）
-│   │   └── seed.py             ← 造数脚本（30 SKU / 20 订单 / 政策文档）
-│   ├── rag/
-│   │   ├── embeddings.py       ← 已有
-│   │   ├── store.py            ← 扩成多 collection + metadata filter
-│   │   └── ingest.py           ← ingest_products() / ingest_policies()
-│   └── observability/
-│       └── trace.py            ← 每请求 trace 落库
-├── tests/
-│   └── test_auth.py            ← ✅ 已落地：角色拦截 / 会话命名空间
-├── evaluation/
-│   ├── golden_set.jsonl        ← 40 条评测样本
-│   ├── metrics.py              ← recall@k / MRR / tool_success / task_success
-│   └── run_eval.py             ← 生成 eval-report.md
-└── frontend/app/
-    ├── page.tsx                ← 聊天页（SSE）
-    └── components/TracePanel.tsx
+│   │   └── models.py           ← ✅ SQLAlchemy UserRecord
+│   └── schemas/
+│       ├── __init__.py         ← ✅ 统一导出
+│       └── chat.py             ← ✅ ChatRequest / ChatResponse
+├── tests/                      ← ✅ auth / chat / db / rate_limit / langfuse
+├── k8s/                        ← ✅ Deployment / Service / 迁移 Job
+├── migrations/ + alembic.ini   ← ✅ Alembic 迁移
+├── docker-compose.infra.yml    ← ✅ Postgres + Redis + Keycloak
+├── docker-compose.observability.yml ← ✅ 本地 Grafana LGTM
+├── Dockerfile                  ← ✅ 非 root + 健康检查 + 优雅停机
+└── pyproject.toml              ← ✅ uv 依赖 + pytest 配置
 ```
+
+**已移除、需要时从 git 历史恢复的模块**（`git show 02fd33e:<path>`）：
+
+| 模块 | 原来负责 |
+|---|---|
+| `mcp/` | `.mcp.json` / `MCP_SERVERS` → LangChain 工具 |
+| `prompts/` | 运行时 Markdown 提示词与模板渲染 |
+| `rag/` | Embedding、Milvus 存取与 ingest |
+| `skills/` | `@tool` 技能注册表 |
+
+> `auth/` 与 `db/` 已按新分层重新实现：OIDC 登录 + SQLAlchemy/Alembic。
+
+**为什么不一次做完**：先把分层（api / agent / core / schemas）固定下来，
+之后每加一个模块只改对应层；早期堆功能容易把边界做乱。
 
 ---
 
@@ -132,8 +147,8 @@ agent-portfolio/
 | 天 | 任务 | 产出 |
 |---|---|---|
 | D1（3h） | ✅ **已完成**：20 条真实问法 + 5 类意图 + 边界清单 | `docs/requirements.md` |
-| D2（4h） | ✅ **已完成**：6 张业务表 + 确定性造数（3 用户 / 30 SKU / 20 订单 / 40 订单项 / 17 物流 / 3 工单），可重复执行 | `agent-portfolio seed`；`db/{schema,connection,seed}.py` |
-| D3（3h） | Qdrant 多集合：`products_text`、`policies`；政策按**条**切块，metadata 带 `doc_id / effective_from / category` | `ingest_products()` / `ingest_policies()` 跑通 |
+| D2（4h） | ✅ **曾完成，现以 `app_users` 表 + Alembic 重新落地**：6 张业务表 + 确定性造数（3 用户 / 30 SKU / 20 订单 / 40 订单项 / 17 物流 / 3 工单），可重复执行 | `agent-portfolio seed`；`db/{schema,connection,seed}.py` |
+| D3（3h） | Milvus 多集合：`products_text`、`policies`；政策按**条**切块，metadata 带 `doc_id / effective_from / category` | `ingest_products()` / `ingest_policies()` 跑通 |
 | D4（4h） | 工具 1~3：`search_products`（结构化过滤 + 向量召回）、`get_orders`、`get_refund_status` | 工具层 + pydantic 参数校验 |
 | D5（3h） | 工具 4~5：`ask_policy`（返回 citations）、`create_after_sale_ticket`（幂等键） | 全部 5 个工具可用 |
 | D6（3h） | **越权防护**：`user_id` 只从会话状态注入，忽略模型传参；结构化错误码；pytest 工具单测 | 越权用例 100% 拦截 |
@@ -152,7 +167,7 @@ agent-portfolio/
 
 | 天 | 任务 | 产出 |
 |---|---|---|
-| D7（已完成） | ✅ **身份与角色**：签名 Cookie 登录、`users.role`、`require_role` 依赖、`thread_id = user:模块:session` | `/auth/login`、`/auth/me`、7 条回归测试 |
+| D7（已完成，脚手架阶段已移除） | ✅ **身份与角色**：签名 Cookie 登录、`users.role`、`require_role` 依赖、`thread_id = user:模块:session` | `/auth/login`、`/auth/me`、7 条回归测试 |
 | D8（4h） | `State` 扩展（`user_id / intent / resolved`）+ `router` 意图分类（先规则 + 小模型，别用大模型） | 5 类意图准确率初测 |
 | D9（4h） | 三个子图：`pre_sales` / `order_service` / `after_sales`；主图条件边 | 各意图只挂自己需要的工具 |
 | D10（3h） | 循环与失败控制：`recursion_limit`、同工具连续失败 2 次即降级、工具超时 | 不会死循环 |
@@ -179,7 +194,7 @@ agent-portfolio/
 | D15（4h） | `golden_set.jsonl` 40 条 + `run_eval.py`：recall@5、tool_success、task_success、P95 延迟、单次成本 | 第一份基线报告 |
 | D16（3h） | SSE 流式 `/chat` + Next.js 聊天页（只管能用） | 逐字输出 + 多轮 |
 | D17（3h） | trace 落库（节点/工具/耗时/token）+ 前端 Trace 面板 | 可回放一次请求 |
-| D18（3h） | `docker compose`（api + qdrant + postgres）+ CI（ruff + pytest + 评测门禁） | `docker compose up` 一键起 |
+| D18（3h） | `docker compose`（api + milvus + postgres）+ CI（ruff + pytest + 评测门禁） | `docker compose up` 一键起 |
 | D19（3h） | 按评测结果优化一轮（改 chunk / top_k / prompt），记录前后对比 | 改进有数据支撑 |
 | D20（4h） | `architecture.md` + `eval-report.md` + README（含架构图、指标表、踩坑记录）+ 3 段面试故事 | 可直接演示的仓库 |
 
@@ -292,7 +307,7 @@ Week 3 结束若 P1 未完成，把时间全给「评测报告 + README」，因
 | 层 | 共用 ✅ | 分离 ❌ |
 |---|---|---|
 | 身份与鉴权 | `users.role`、`current_user`、`require_role` | — |
-| 基础设施 | Postgres、Qdrant、Embedding、`config.py`、LLM client | — |
+| 基础设施 | Postgres、Milvus、Embedding、`config.py`、LLM client | — |
 | 观测与评测 | trace 落库、`metrics.py`（recall/MRR/P95 通用） | 各自的 golden set |
 | LangGraph | checkpointer | **各自独立的图**（`agents/customer` vs `agents/analyst`） |
 | 工具 | 政策 RAG（两边都可能用到） | 各自工具集（客服查订单，分析查聚合） |

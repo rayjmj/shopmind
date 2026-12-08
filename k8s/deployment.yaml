@@ -1,0 +1,91 @@
+# 示例部署：替换 image 为你推送的仓库地址，并按 README 创建 Secret。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agent-portfolio-api
+  labels:
+    app: agent-portfolio-api
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app: agent-portfolio-api
+  template:
+    metadata:
+      labels:
+        app: agent-portfolio-api
+    spec:
+      # 给优雅停机留出时间：preStop 5s + uvicorn 30s
+      terminationGracePeriodSeconds: 40
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: api
+          # CI 在 main 分支推送到 ghcr.io/<owner>/<repo>:latest
+          image: ghcr.io/owner/agent-portfolio:latest
+          ports:
+            - name: http
+              containerPort: 8000
+          env:
+            - name: ENVIRONMENT
+              value: production
+            - name: COOKIE_SECURE
+              value: "true"
+            # 接入 OTel Collector 时取消注释：
+            # - name: OTEL_EXPORTER_OTLP_ENDPOINT
+            #   value: http://otel-collector.observability:4318
+            # - name: OTEL_SERVICE_NAME
+            #   value: agent-portfolio
+          envFrom:
+            - secretRef:
+                name: agent-portfolio-secrets
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          startupProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 2
+            failureThreshold: 30
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: http
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 10
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sh", "-c", "sleep 5"]
+      volumes:
+        - name: tmp
+          emptyDir: {}
