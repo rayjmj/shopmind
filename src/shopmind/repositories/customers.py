@@ -1,4 +1,4 @@
-"""把 IdP 身份映射到业务客户：email → 旧版 users 表。"""
+"""把 IdP 身份映射到业务客户：email → users 表。"""
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession

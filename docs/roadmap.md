@@ -1,7 +1,8 @@
 # 电商智能客服 Agent · 3 周冲刺路线图
 
-> 注：当前实现已演进为 **ShopMind 多 Agent 架构**（Supervisor + 售前/售后/问数子图），
-> 细节以 [README](../README.md) 为准；本文件保留最初的三周冲刺计划。
+> 注：本文件是最初的三周冲刺计划，部分「不做」已被后续实现覆盖。
+> 当前实现为 **ShopMind 多 Agent 架构**（Supervisor + 售前/售后/问数子图），
+> 前端已扩展为商城 + 智能客服抽屉 + 运营问数工作台；细节以 [README](../README.md) 为准。
 
 > 目标：做一个**面试可讲、指标可证**的电商客服 Agent。
 > 侧重：Agent 应用工程（架构 / 工具 / 工程化），而非模型训练。
@@ -96,7 +97,7 @@ shopmind/
 │   │   ├── nodes/chat.py       ← ✅ 模型节点
 │   │   ├── graphs/chat.py      ← ✅ START → chat → END
 │   │   ├── tools/              ← ⏳ 工具注册表（当前为空）
-│   │   └── runtime.py          ← ✅ 图单例 / 线程安全编译 / reset
+│   │   └── runtime.py          ← ✅ 进程内 checkpointer 兜底
 │   ├── core/
 │   │   ├── config.py           ← ✅ 环境变量 / .env
 │   │   ├── checkpointer.py     ← ✅ 会话记忆（当前 InMemorySaver）

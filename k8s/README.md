@@ -15,7 +15,7 @@ kubectl create secret generic shopmind-secrets \
   --from-literal=OPENAI_BASE_URL=https://api.deepseek.com/v1 \
   --from-literal=CHAT_MODEL=deepseek-chat \
   --from-literal=SESSION_SECRET="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')" \
-  --from-literal=DATABASE_URL=postgresql://user:pass@postgres:5432/agent_portfolio \
+  --from-literal=DATABASE_URL=postgresql://user:pass@postgres:5432/shopmind \
   --from-literal=REDIS_URL=redis://redis:6379/0 \
   --from-literal=MILVUS_URI=http://milvus:19530 \
   --from-literal=MILVUS_COLLECTION=knowledge \
@@ -44,8 +44,8 @@ kubectl apply -f k8s/deployment.yaml -f k8s/service.yaml
   `resources` 只是起始值，请按压测结果调整。
 - `preStop` 等待 5s 摘流量，`terminationGracePeriodSeconds: 40` 给 uvicorn 的 30s
   优雅停机留出余量。
-- 当前会话记忆是进程内 `InMemorySaver`，多副本之间不共享；
-  扩展副本前先把 `core/checkpointer.py` 换成 Postgres 等共享存储。
+- 配置 `DATABASE_URL` 时会话记忆使用 Postgres checkpointer，多副本共享；
+  未配置时退回进程内 `InMemorySaver`，多副本之间不共享。
 - liveness 使用 `GET /health`（不依赖外部服务）；readiness 使用 `GET /health/ready`，
   会检查 Postgres / Redis / Milvus，任一已配置依赖不可用则 Pod 不接流量。
   `/metrics` 供 Prometheus 抓取，Ingress 不要暴露 `/metrics`，只允许集群内访问。

@@ -57,7 +57,8 @@ async def seed() -> None:
                 )
 
         for product in DEMO_PRODUCTS:
-            if await session.get(ProductRecord, product["id"]) is None:
+            existing = await session.get(ProductRecord, product["id"])
+            if existing is None:
                 session.add(
                     ProductRecord(
                         id=product["id"],
@@ -68,8 +69,12 @@ async def seed() -> None:
                         stock=product["stock"],
                         attrs=product["attrs"],
                         description=product["description"],
+                        image_url=product.get("image_url"),
                     )
                 )
+            elif not existing.image_url and product.get("image_url"):
+                # 兼容旧库：只补图片，不覆盖已有业务字段
+                existing.image_url = product["image_url"]
 
         for order in DEMO_ORDERS:
             if await session.get(OrderRecord, order["id"]) is None:

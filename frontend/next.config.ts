@@ -4,6 +4,12 @@ import type { NextConfig } from "next";
 const BACKEND_URL = process.env.BACKEND_URL ?? "http://127.0.0.1:8001";
 
 const nextConfig: NextConfig = {
+  images: {
+    // 商品图使用 Unsplash 固定图片地址
+    remotePatterns: [
+      { protocol: "https", hostname: "images.unsplash.com" },
+    ],
+  },
   turbopack: {
     rules: {
       "*.css": {

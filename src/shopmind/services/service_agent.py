@@ -35,10 +35,12 @@ class ServiceAgent:
 
         message = request.message
         match = _ORDER_ID_RE.search(message)
+        context_order_id = request.context.get("order_id")
+        order_id = match.group(1) if match else context_order_id
         orders = await self._repository.list_orders(request.customer_id, limit=5)
-        if match:
+        if order_id:
             order = await self._repository.get_order(
-                match.group(1), request.customer_id
+                str(order_id), request.customer_id
             )
         elif any(keyword in message for keyword in _LOGISTICS):
             # 没有指定订单号时，优先选一笔有物流记录的订单
@@ -52,7 +54,7 @@ class ServiceAgent:
         else:
             order = orders[0] if orders else None
 
-        if match and order is None:
+        if order_id and order is None:
             return AgentResult(
                 agent=AgentName.SERVICE,
                 intent=Intent.AFTER_SALES,

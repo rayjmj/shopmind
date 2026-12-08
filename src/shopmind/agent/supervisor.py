@@ -1,5 +1,6 @@
 """Supervisor：意图路由、子 Agent 调用与结果合并。"""
 
+import asyncio
 from typing import Any
 
 import structlog
@@ -9,12 +10,14 @@ from langgraph.graph.state import CompiledStateGraph
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shopmind.agent.classifier import classify_with_llm
+from shopmind.agent.errors import AgentNodeError, is_retryable, is_timeout
 from shopmind.agent.state import CaseState
 from shopmind.agent.subgraphs import (
     build_analyst_graph,
     build_service_graph,
     build_shopping_graph,
 )
+from shopmind.core.config import settings
 from shopmind.repositories.analytics import AnalyticsRepository
 from shopmind.repositories.catalog import CatalogRepository
 from shopmind.repositories.orders import OrderRepository
@@ -83,6 +86,18 @@ _ANALYTICS_KEYWORDS = (
     "统计",
 )
 
+_INTENT_AGENT = {
+    Intent.PRE_SALES: AgentName.SHOPPING,
+    Intent.AFTER_SALES: AgentName.SERVICE,
+    Intent.ANALYTICS: AgentName.ANALYST,
+}
+
+_FAILURE_ANSWERS = {
+    Intent.PRE_SALES: "商品检索暂时不可用，请稍后再试。",
+    Intent.AFTER_SALES: "订单与售后查询暂时不可用，请稍后再试。",
+    Intent.ANALYTICS: "经营分析暂时不可用，请稍后再试。",
+}
+
 
 def classify(request: AgentRequest) -> list[Intent]:
     """先规则路由，等评测稳定后再接小模型分类器。"""
@@ -116,6 +131,56 @@ def _unknown_result(request: AgentRequest) -> AgentResult:
         answer=answer,
         confidence=0.3,
     )
+
+
+def _fallback_result(intent: Intent, error: AgentNodeError) -> AgentResult:
+    return AgentResult(
+        agent=_INTENT_AGENT.get(intent, AgentName.SUPERVISOR),
+        intent=intent,
+        answer=_FAILURE_ANSWERS.get(intent, "这个子任务暂时不可用，请稍后再试。"),
+        confidence=0.1,
+        error_code=error.code,
+        error_message=str(error)[:300],
+    )
+
+
+async def _invoke_subgraph(
+    graph: CompiledStateGraph,
+    request: AgentRequest,
+    *,
+    node: str,
+) -> AgentResult:
+    """带超时与重试地执行一个子图；失败后抛出 AgentNodeError。"""
+    attempts = settings.agent_max_retries + 1
+    last_error: AgentNodeError | None = None
+
+    for attempt in range(attempts):
+        try:
+            output = await asyncio.wait_for(
+                graph.ainvoke({"request": request.model_dump()}),
+                timeout=settings.agent_node_timeout_seconds,
+            )
+            return AgentResult.model_validate(output["result"])
+        except Exception as exc:  # noqa: BLE001 - 统一转成节点错误
+            timeout = is_timeout(exc)
+            detail = f"{exc.__class__.__name__}: {exc}" if str(exc) else exc.__class__.__name__
+            last_error = AgentNodeError(node, detail, timeout=timeout)
+            logger.warning(
+                "sub_agent_failed",
+                node=node,
+                attempt=attempt + 1,
+                max_attempts=attempts,
+                timeout=timeout,
+                error=detail,
+            )
+            if attempt + 1 >= attempts or not is_retryable(exc):
+                raise last_error from exc
+            await asyncio.sleep(
+                settings.agent_retry_backoff_seconds * (2**attempt)
+            )
+
+    assert last_error is not None
+    raise last_error
 
 
 def _merge(results: list[AgentResult]) -> AgentResult:
@@ -156,6 +221,11 @@ def _merge(results: list[AgentResult]) -> AgentResult:
         (result.pending_action for result in results if result.pending_action),
         None,
     )
+    errors = [
+        (result.error_code, result.error_message)
+        for result in results
+        if result.error_code
+    ]
     return AgentResult(
         agent=AgentName.SUPERVISOR,
         intent=Intent.MIXED,
@@ -165,6 +235,10 @@ def _merge(results: list[AgentResult]) -> AgentResult:
         pending_action=pending,
         confidence=min(result.confidence for result in results),
         handoff=[result.agent for result in results],
+        error_code=",".join(code for code, _ in errors) if errors else None,
+        error_message=(
+            "; ".join(message for _, message in errors if message) or None
+        ),
     )
 
 
@@ -181,6 +255,12 @@ def build_supervisor(
         AnalyticsAgent(AnalyticsRepository(session))
     )
 
+    graphs = {
+        Intent.PRE_SALES: ("shopping", shopping),
+        Intent.AFTER_SALES: ("service", service),
+        Intent.ANALYTICS: ("analyst", analyst),
+    }
+
     async def route(state: CaseState) -> dict[str, Any]:
         request = AgentRequest.model_validate(state["request"])
         intents = classify(request)
@@ -191,26 +271,25 @@ def build_supervisor(
 
         results: list[dict[str, Any]] = []
         for intent in intents:
+            entry = graphs.get(intent)
+            if entry is None:
+                results.append(_unknown_result(request).model_dump())
+                continue
+
+            node, graph = entry
             try:
-                if intent == Intent.PRE_SALES:
-                    output = await shopping.ainvoke({"request": request.model_dump()})
-                elif intent == Intent.AFTER_SALES:
-                    output = await service.ainvoke({"request": request.model_dump()})
-                elif intent == Intent.ANALYTICS:
-                    output = await analyst.ainvoke({"request": request.model_dump()})
-                else:
-                    output = {"result": _unknown_result(request).model_dump()}
-            except Exception:  # noqa: BLE001 - 单个子 Agent 失败不影响整体
-                logger.exception("sub_agent_failed", intent=intent.value)
-                output = {
-                    "result": AgentResult(
-                        agent=AgentName.SUPERVISOR,
-                        intent=intent,
-                        answer="这个子任务暂时不可用，请稍后再试。",
-                        confidence=0.1,
-                    ).model_dump()
-                }
-            results.append(output["result"])
+                result = await _invoke_subgraph(graph, request, node=node)
+            except AgentNodeError as exc:
+                logger.error(
+                    "sub_agent_unavailable", node=exc.node, code=exc.code
+                )
+                result = _fallback_result(intent, exc)
+            except Exception as exc:  # noqa: BLE001 - 最后一道防线
+                logger.exception("sub_agent_unexpected", intent=intent.value)
+                result = _fallback_result(
+                    intent, AgentNodeError(intent.value, str(exc))
+                )
+            results.append(result.model_dump())
         return {"results": results}
 
     async def merge(state: CaseState) -> dict[str, Any]:

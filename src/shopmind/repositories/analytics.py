@@ -97,6 +97,43 @@ class AnalyticsRepository:
             for category, gmv in result.all()
         ]
 
+    async def trend(self, days: int) -> list[dict[str, Any]]:
+        """按天聚合 GMV；数据量小，直接在 Python 侧归并，兼容 SQLite/Postgres。"""
+        since = datetime.now(UTC) - timedelta(days=days)
+        if self._session is None:
+            orders = [
+                order
+                for order in DEMO_ORDERS
+                if order["status"] != "cancelled"
+                and datetime.fromisoformat(order["created_at"]) >= since
+            ]
+        else:
+            result = await self._session.scalars(
+                select(OrderRecord).where(
+                    OrderRecord.created_at >= since,
+                    OrderRecord.status != "cancelled",
+                )
+            )
+            orders = [
+                {
+                    "created_at": order.created_at.isoformat(),
+                    "total_amount": float(order.total_amount),
+                }
+                for order in result.all()
+            ]
+
+        totals: dict[str, float] = {}
+        for order in orders:
+            created = datetime.fromisoformat(order["created_at"])
+            if created.tzinfo is None:
+                created = created.replace(tzinfo=UTC)
+            day = created.date().isoformat()
+            totals[day] = totals.get(day, 0.0) + order["total_amount"]
+        return [
+            {"date": day, "gmv": round(value, 2)}
+            for day, value in sorted(totals.items())
+        ]
+
     async def refunds(self, days: int) -> dict[str, Any]:
         if self._session is None:
             since = datetime.now(UTC) - timedelta(days=days)

@@ -43,7 +43,7 @@ def test_chat_service_passes_langfuse_metadata(monkeypatch):
     )
 
     assert result.answer == "ok"
-    assert graph.config["configurable"]["thread_id"] == "s1"
+    assert graph.config["configurable"]["thread_id"] == "u1:s1"
     assert graph.config["metadata"]["langfuse_user_id"] == "u1"
     assert graph.config["metadata"]["langfuse_session_id"] == "s1"
 

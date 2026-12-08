@@ -5,13 +5,25 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from shopmind.data.demo import DEMO_ORDERS, DEMO_SHIPMENTS, DEMO_TICKETS
+from shopmind.data.demo import DEMO_ORDERS, DEMO_PRODUCTS, DEMO_SHIPMENTS, DEMO_TICKETS
 from shopmind.db.models import (
     OrderItemRecord,
     OrderRecord,
+    ProductRecord,
     ShipmentRecord,
     TicketRecord,
 )
+
+
+def _with_product_titles(order: dict[str, Any]) -> dict[str, Any]:
+    titles = {product["id"]: product["title"] for product in DEMO_PRODUCTS}
+    return {
+        **order,
+        "items": [
+            {**item, "title": titles.get(item["product_id"])}
+            for item in order.get("items", [])
+        ],
+    }
 
 
 def _order_to_dict(row: OrderRecord, items: list[dict[str, Any]]) -> dict[str, Any]:
@@ -34,7 +46,12 @@ class OrderRepository:
     ) -> list[dict[str, Any]]:
         if self._session is None:
             rows = [order for order in DEMO_ORDERS if order["user_id"] == customer_id]
-            return sorted(rows, key=lambda order: order["created_at"], reverse=True)[:limit]
+            return [
+                _with_product_titles(order)
+                for order in sorted(
+                    rows, key=lambda order: order["created_at"], reverse=True
+                )[:limit]
+            ]
 
         result = await self._session.scalars(
             select(OrderRecord)
@@ -56,7 +73,7 @@ class OrderRepository:
                 ),
                 None,
             )
-            return dict(order) if order else None
+            return _with_product_titles(order) if order else None
 
         row = await self._session.get(OrderRecord, order_id)
         if row is None or row.user_id != customer_id:
@@ -119,12 +136,21 @@ class OrderRepository:
         items = await self._session.scalars(
             select(OrderItemRecord).where(OrderItemRecord.order_id == order.id)
         )
+        item_list = items.all()
+        product_ids = {item.product_id for item in item_list}
+        products = {}
+        if product_ids:
+            result = await self._session.scalars(
+                select(ProductRecord).where(ProductRecord.id.in_(product_ids))
+            )
+            products = {product.id: product.title for product in result.all()}
         item_dicts = [
             {
                 "product_id": item.product_id,
+                "title": products.get(item.product_id),
                 "quantity": item.quantity,
                 "unit_price": float(item.unit_price),
             }
-            for item in items.all()
+            for item in item_list
         ]
         return _order_to_dict(order, item_dicts)

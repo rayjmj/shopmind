@@ -46,6 +46,9 @@ class Finding(BaseModel):
 class PendingAction(BaseModel):
     """需要人工审批或用户确认的动作。"""
 
+    id: str | None = Field(
+        default=None, description="审批单号，前端据此调用 /approvals/{id}/decision"
+    )
     action: str
     payload: dict[str, Any] = Field(default_factory=dict)
     requires_approval: bool = True
@@ -58,6 +61,7 @@ class AgentRequest(BaseModel):
     role: str = "customer"
     scope: Scope = Scope.CONSUMER
     session_id: str = "default"
+    context: dict[str, Any] = Field(default_factory=dict)
 
 
 class AgentResult(BaseModel):
@@ -69,6 +73,12 @@ class AgentResult(BaseModel):
     pending_action: PendingAction | None = None
     confidence: float = 0.0
     handoff: list[AgentName] = Field(default_factory=list)
+    error_code: str | None = Field(
+        default=None, description="可观测的错误码，例如 shopping_timeout"
+    )
+    error_message: str | None = Field(
+        default=None, description="内部错误摘要，面向日志与排障"
+    )
 
     @property
     def requires_approval(self) -> bool:

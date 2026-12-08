@@ -7,6 +7,7 @@ from shopmind.core.exceptions import (
     AppError,
     AuthenticationError,
     ConfigurationError,
+    NotFoundError,
 )
 
 
@@ -16,6 +17,10 @@ def register_error_handlers(app: FastAPI) -> None:
         _: Request, exc: ConfigurationError
     ) -> JSONResponse:
         return JSONResponse(status_code=503, content={"detail": str(exc)})
+
+    @app.exception_handler(NotFoundError)
+    async def _not_found_error(_: Request, exc: NotFoundError) -> JSONResponse:
+        return JSONResponse(status_code=404, content={"detail": str(exc)})
 
     @app.exception_handler(AuthenticationError)
     async def _authentication_error(

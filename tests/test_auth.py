@@ -17,6 +17,14 @@ def test_login_without_oidc_returns_503():
         assert client.get("/auth/login").status_code == 503
 
 
+def test_session_returns_anonymous_without_401():
+    with TestClient(app) as client:
+        resp = client.get("/auth/session")
+
+    assert resp.status_code == 200
+    assert resp.json() == {"authenticated": False, "user": None}
+
+
 def test_me_returns_anonymous_in_dev():
     with TestClient(app) as client:
         resp = client.get("/auth/me")
@@ -54,6 +62,7 @@ def test_callback_sets_session_and_logout_clears_it(monkeypatch):
     with TestClient(app) as client:
         resp = client.get("/auth/callback", follow_redirects=False)
         assert resp.status_code == 303
+        assert resp.headers["location"].endswith("/auth/continue")
 
         me = client.get("/auth/me")
         assert me.json()["sub"] == "u1"

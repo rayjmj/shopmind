@@ -91,6 +91,22 @@ DEMO_PRODUCTS: list[dict] = [
     },
 ]
 
+# 商品图来自 Unsplash（固定图片 ID，按商品 ID 映射）。
+# 前端 ProductVisual 会在图片加载失败时回退到分类色块 + 图标。
+PRODUCT_IMAGES: dict[str, str] = {
+    "P001": "https://images.unsplash.com/photo-1556228720-195a672e8a03?auto=format&fit=crop&w=800&q=80",
+    "P002": "https://images.unsplash.com/photo-1571781926291-c477ebfd024b?auto=format&fit=crop&w=800&q=80",
+    "P003": "https://images.unsplash.com/photo-1556228578-8c89e6adf883?auto=format&fit=crop&w=800&q=80",
+    "P004": "https://images.unsplash.com/photo-1522335789203-aabd1fc54bc9?auto=format&fit=crop&w=800&q=80",
+    "P005": "https://images.unsplash.com/photo-1620916566398-39f1143ab7be?auto=format&fit=crop&w=800&q=80",
+    "P006": "https://images.unsplash.com/photo-1608248543803-ba4f8c70ae0b?auto=format&fit=crop&w=800&q=80",
+    "P007": "https://images.unsplash.com/photo-1512496015851-a90fb38ba796?auto=format&fit=crop&w=800&q=80",
+    "P014": "https://images.unsplash.com/photo-1587829741301-dc798b83add3?auto=format&fit=crop&w=800&q=80",
+}
+
+for _product in DEMO_PRODUCTS:
+    _product.setdefault("image_url", PRODUCT_IMAGES.get(_product["id"]))
+
 DEMO_ORDERS: list[dict] = [
     {
         "id": "O1001",

@@ -41,6 +41,12 @@ class Settings(BaseSettings):
     port: int = 8000
     shutdown_timeout_seconds: int = 30
 
+    # Agent 执行控制：节点超时、重试与图递归上限
+    agent_node_timeout_seconds: float = Field(default=15.0, gt=0)
+    agent_max_retries: int = Field(default=1, ge=0, le=5)
+    agent_retry_backoff_seconds: float = Field(default=0.2, ge=0)
+    agent_recursion_limit: int = Field(default=20, ge=1, le=100)
+
     # 认证 / OIDC
     session_secret: SecretStr = SecretStr(DEV_SESSION_SECRET)
     cookie_secure: bool = False
@@ -51,6 +57,7 @@ class Settings(BaseSettings):
     oidc_scopes: str = "openid email profile"
     oidc_redirect_uri: str = "http://127.0.0.1:8000/auth/callback"
     frontend_url: str = "http://localhost:3000"
+    post_login_path: str = "/auth/continue"
 
     # PostgreSQL（业务数据 + Alembic）；留空则不启用
     database_url: SecretStr | None = None
@@ -97,6 +104,18 @@ class Settings(BaseSettings):
         for prefix in ("postgresql://", "postgres://"):
             if dsn.startswith(prefix):
                 return "postgresql+asyncpg://" + dsn.removeprefix(prefix)
+        return dsn
+
+    @property
+    def checkpoint_dsn(self) -> str | None:
+        """LangGraph 的 PostgresSaver 走 psycopg，需要 libpq 风格 DSN。"""
+        dsn = _secret_value(self.database_url)
+        if dsn is None:
+            return None
+        if dsn.startswith("postgresql+asyncpg://"):
+            return "postgresql://" + dsn.removeprefix("postgresql+asyncpg://")
+        if dsn.startswith("postgres://"):
+            return "postgresql://" + dsn.removeprefix("postgres://")
         return dsn
 
     @property

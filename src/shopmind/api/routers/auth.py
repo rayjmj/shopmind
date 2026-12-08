@@ -40,13 +40,27 @@ async def callback(
         await upsert_user(db, user)
     request.session["user"] = user.model_dump()
 
-    return RedirectResponse(url=settings.frontend_url, status_code=303)
+    redirect_url = (
+        f"{settings.frontend_url.rstrip('/')}/"
+        f"{settings.post_login_path.lstrip('/')}"
+    )
+    return RedirectResponse(url=redirect_url, status_code=303)
 
 
 @router.post("/logout")
 def logout(request: Request) -> dict[str, bool]:
     request.session.clear()
     return {"ok": True}
+
+
+@router.get("/session")
+def session_info(request: Request) -> dict[str, object]:
+    """给前端判断登录态用：未登录也返回 200，避免浏览器控制台报 401。"""
+    data = request.session.get("user")
+    return {
+        "authenticated": isinstance(data, dict),
+        "user": data if isinstance(data, dict) else None,
+    }
 
 
 @router.get("/me")

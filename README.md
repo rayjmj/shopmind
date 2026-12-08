@@ -30,8 +30,11 @@ ShopMind 不是三个并列的 Agent Demo，而是一个有统一账号体系、
 | Milvus 接入 | ✅ | 客户端 + `MilvusVectorStore`；向量召回待接入 |
 | 可观测性 | ✅ | structlog、Prometheus、OTel、Sentry、Langfuse |
 | 离线评测 | ✅ | 10 条 golden set，CI 门禁 |
+| 前端商城与运营台 | ✅ | Next.js：商品、订单、智能客服抽屉、运营问数 |
+| 前端结构化结果 | ✅ | 商品卡、订单卡、指标卡、柱状图/折线图 |
+| 转人工工单 | ✅ | `POST /support/handoff` 写入 `tickets`（演示队列） |
 | 审批执行接口 | 🚧 | 当前返回 `pending_action`，审批落库与执行接口为下一步 |
-| 流式 SSE / 图表渲染 | 🚧 | 当前一次性返回 JSON |
+| 流式 SSE | 🚧 | 当前一次性返回 JSON |
 | LLM 工具调用 | 🚧 | 领域逻辑目前确定性执行，LLM 负责兜底意图分类 |
 
 ## 角色与场景
@@ -149,6 +152,7 @@ api/routers/chat.py
 | 层 | 选型 |
 |---|---|
 | Web / API | FastAPI、Pydantic v2、Uvicorn |
+| 前端 | Next.js 16 App Router、React 19、Tailwind CSS 4 |
 | Agent 编排 | LangGraph（Supervisor + 子图）、LangChain Core、可选 ChatOpenAI |
 | 数据 | PostgreSQL 19、SQLAlchemy 2 async、Alembic |
 | 向量库 | Milvus 3.0、pymilvus |
@@ -170,6 +174,10 @@ shopmind/
 │   │   ├── middleware.py          # request_id + 访问日志
 │   │   └── routers/
 │   │       ├── auth.py            # OIDC 登录 / 回调 / 登出 / me
+│   │       ├── catalog.py         # 商品列表、详情、分类
+│   │       ├── orders.py          # 我的订单（ACL）
+│   │       ├── analytics.py       # 运营概览（analyst）
+│   │       ├── support.py         # 转人工工单（演示）
 │   │       ├── chat.py            # POST /chat
 │   │       └── health.py          # /health、/health/ready
 │   │
@@ -177,7 +185,7 @@ shopmind/
 │   │   ├── classifier.py          # 可选 LLM 意图分类
 │   │   ├── supervisor.py          # 路由、合并、降级
 │   │   ├── state.py               # CaseState
-│   │   ├── runtime.py             # 共享 checkpointer
+│   │   ├── runtime.py             # 进程内 checkpointer 兜底
 │   │   └── subgraphs/
 │   │       ├── shopping.py
 │   │       ├── service.py
@@ -201,9 +209,17 @@ shopmind/
 ├── evals/
 │   ├── golden_set.jsonl
 │   └── run_eval.py
-├── migrations/                    # Alembic 0001-0003
-├── tests/                         # 29 个测试，覆盖率 85%
-├── frontend/                      # Next.js 演示页
+├── migrations/                    # Alembic 0001-0007
+├── sql/                           # 可独立执行的 DDL / DML（01_schema / 02_seed）
+├── tests/                         # auth / chat / approvals / commerce / db 回归测试
+├── frontend/                      # Next.js 商城 + 运营台
+│   ├── app/(store)/               # 商城首页、商品、订单
+│   ├── app/ops/                   # 经营问数工作台
+│   ├── components/store/          # Header、商品卡、筛选、订单卡
+│   ├── components/support/        # 全站智能客服抽屉
+│   ├── components/chat/           # Finding / Citation / Markdown
+│   ├── components/charts/         # 轻量柱状图 / 折线图
+│   └── lib/                       # 类型、API、格式化
 ├── k8s/                           # Deployment / Service / 迁移 Job
 ├── docker-compose.infra.yml       # Postgres + Redis + Keycloak
 ├── docker-compose.milvus.yml      # Milvus standalone
@@ -232,6 +248,10 @@ cp .env.example .env
 uv run alembic upgrade head
 uv run python -m shopmind.scripts.seed_demo
 
+# 或者完全不跑 Python，直接用 SQL 初始化：
+# psql "$DATABASE_URL" -f sql/01_schema.sql
+# psql "$DATABASE_URL" -f sql/02_seed.sql
+
 # 5. 启动后端
 uv run shopmind serve --reload
 
@@ -239,7 +259,15 @@ uv run shopmind serve --reload
 cd frontend && npm install && npm run dev
 ```
 
-打开 <http://localhost:3000>，用 `demo / demo` 登录后试：
+打开 <http://localhost:3000>：
+
+- 商城首页：分类、上新、热销
+- 商品列表/详情：`/products`、`/products/[id]`
+- 我的订单：`/orders`、`/orders/[id]`
+- 智能客服：右下角悬浮球，商品/订单页会带上下文
+- 运营台：`/ops`，仅 analyst 可进入
+
+用 `demo / demo` 登录后试：
 
 - `推荐适合油皮的洗面奶，200元以内`
 - `我的订单到哪了`
@@ -265,11 +293,18 @@ cd frontend && npm install && npm run dev
 `SESSION_SECRET` 必须替换为随机值；生产环境设置 `COOKIE_SECURE=true`。
 如果重建 Keycloak 容器，使用 `keycloak/realm.json` 重新导入 realm。
 
-### 数据库说明
+商品图保存在 `products.image_url`，前端加载失败时回退到分类色块占位。
+OIDC 用户写入独立的 `app_users` 表，业务客户仍在 `users` 表。
 
-演示数据默认沿用旧库 `agent_portfolio` 中的 `products / orders / order_items / shipments / tickets`；
+也可以只用 SQL 初始化，见 [`sql/README.md`](sql/README.md)：
+
+```bash
+psql "$DATABASE_URL" -f sql/01_schema.sql
+psql "$DATABASE_URL" -f sql/02_seed.sql
+```
+
+演示数据默认位于 `shopmind` 库的 `products / orders / order_items / shipments / tickets`；
 从零初始化可运行 `uv run python -m shopmind.scripts.seed_demo`（幂等、不覆盖已有行）。
-OIDC 用户写入独立的 `app_users` 表，避免与旧版 `users` 表冲突。
 
 ## 配置
 
@@ -285,10 +320,15 @@ OIDC 用户写入独立的 `app_users` 表，避免与旧版 `users` 表冲突�
 | `OIDC_ISSUER` | 空 | `http://127.0.0.1:8080/realms/shopmind` |
 | `OIDC_CLIENT_ID` / `OIDC_CLIENT_SECRET` | 空 | `shopmind` / 客户端密钥 |
 | `OIDC_REDIRECT_URI` | 空 | 必须与 IdP 登记一致 |
-| `FRONTEND_URL` | `http://localhost:3000` | 登录成功跳转 |
-| `DATABASE_URL` | 空 | PostgreSQL，支持同步写法自动转 asyncpg |
+| `FRONTEND_URL` | `http://localhost:3000` | 登录成功后的前端基地址 |
+| `POST_LOGIN_PATH` | `/auth/continue` | 登录后角色分流页 |
+| `DATABASE_URL` | 空 | PostgreSQL，支持同步写法自动转 asyncpg；同时作为 LangGraph checkpointer |
 | `REDIS_URL` | 空 | Redis；留空时限流放行 |
 | `RATE_LIMIT_REQUESTS` / `RATE_LIMIT_WINDOW_SECONDS` | `30` / `60` | 滑动窗口 |
+| `AGENT_NODE_TIMEOUT_SECONDS` | `15` | 子 Agent 节点超时 |
+| `AGENT_MAX_RETRIES` | `1` | 节点失败重试次数（指数退避） |
+| `AGENT_RETRY_BACKOFF_SECONDS` | `0.2` | 重试退避基数 |
+| `AGENT_RECURSION_LIMIT` | `20` | LangGraph 递归上限 |
 | `MILVUS_URI` | 空 | Milvus 地址 |
 | `MILVUS_TOKEN` | 空 | Milvus 认证 token |
 | `MILVUS_COLLECTION` | `knowledge` | 默认集合名 |
@@ -307,8 +347,21 @@ OIDC 用户写入独立的 `app_users` 表，避免与旧版 `users` 表冲突�
 | GET | `/auth/login` | 跳转 OIDC Provider |
 | GET | `/auth/callback` | 授权码回调 |
 | POST | `/auth/logout` | 清除会话 |
+| GET | `/auth/session` | 登录态（未登录也返回 200） |
 | GET | `/auth/me` | 当前用户（含 `role` / `customer_id`） |
-| POST | `/chat` | `{message, session_id?}` → 多 Agent 结果 |
+| GET | `/products` | 商品列表：`q/category/max_price/skin_type/sort/page` |
+| GET | `/products/{id}` | 商品详情 |
+| GET | `/categories` | 分类与商品数 |
+| GET | `/orders` | 当前客户订单（需要登录） |
+| GET | `/orders/{id}` | 订单详情（ACL） |
+| GET | `/analytics/overview` | 运营概览（analyst only） |
+| POST | `/support/handoff` | 转人工工单（演示，写入 tickets） |
+| POST | `/chat` | `{message, session_id?, context?}` → 多 Agent 结果 |
+| POST | `/chat/stream` | 同上，返回 `text/event-stream`（SSE） |
+| GET | `/chat/state` | 查看当前 `session_id` 的 checkpoint 快照 |
+| POST | `/chat/resume` | 从 checkpoint 继续执行；已完成会话返回最后结果 |
+| GET | `/approvals` | 当前用户的待审批动作 |
+| POST | `/approvals/{id}/decision` | `{decision: "approve" \| "reject"}`，确认后执行 |
 
 `/chat` 响应示例：
 
@@ -326,13 +379,35 @@ OIDC 用户写入独立的 `app_users` 表，避免与旧版 `users` 表冲突�
     {"type": "product", "title": "修护面霜 50g", "data": {}}
   ],
   "pending_action": {
+    "id": "AP-20261208120000-AB12CD",
     "action": "create_after_sale_ticket",
     "payload": {"order_id": "O1001", "reason": "..."},
     "requires_approval": true
   },
-  "requires_approval": true
+  "requires_approval": true,
+  "confidence": 0.8
 }
 ```
+
+`/chat/stream` 使用 SSE，事件顺序：`start → meta → delta* → result → done`；
+`delta` 携带 `{"text": "..."}` 用于逐字渲染，`result` 是完整 `ChatResponse`。
+
+待审批动作保存在 `approvals` 表；只有在用户调用
+`POST /approvals/{id}/decision` 并 `approve` 后，才会写入 `tickets`
+（`create_after_sale_ticket` → `refund` 工单，`escalate_to_human` → `handoff` 工单）。
+
+### 会话持久化与恢复
+
+- 配置 `DATABASE_URL` 时，LangGraph 使用 `AsyncPostgresSaver`；同一
+  `thread_id` 的 checkpoint 会落库，进程重启后仍可恢复。
+- `GET /chat/state?session_id=...` 返回 `has_state`、`next`、`messages` 与 `final`。
+- `POST /chat/resume` 会从 checkpoint 继续执行：
+  - `next` 非空：继续未完成的节点，返回 `resumed: true`
+  - 已执行完成：直接返回最后一次 `final`，`resumed: false`
+- 未配置 `DATABASE_URL` 或 Postgres 初始化失败时，自动退回 `InMemorySaver`，
+  本地与 CI 不依赖外部数据库。
+- 前端客服抽屉会把 `session_id` 存到 `localStorage`，重新打开后可点
+  「继续上次会话」。
 
 响应头包含 `X-Request-ID`、`X-RateLimit-Limit`、`X-RateLimit-Remaining`；超限返回 `429` + `Retry-After`。
 
@@ -341,11 +416,12 @@ OIDC 用户写入独立的 `app_users` 表，避免与旧版 `users` 表冲突�
 | 表 | 用途 | 管理方式 |
 |---|---|---|
 | `app_users` | OIDC 用户、角色、客户映射 | Alembic |
-| `users` | 旧版演示客户（u001/u002/a001） | 演示数据集 |
-| `products` | 30 个 SKU、价格、库存、适用肤质 | 演示数据集 |
+| `users` | 演示业务客户（u001/u002/a001） | 演示数据集 |
+| `products` | 8 个演示 SKU、价格、库存、适用肤质、`image_url` | 演示数据集 |
 | `orders` / `order_items` | 订单与明细 | 演示数据集 |
 | `shipments` | 物流记录 | 演示数据集 |
-| `tickets` | 售后工单与状态 | 演示数据集 |
+| `tickets` | 售后工单与转人工队列（0004/0005 扩展状态与类型） | 演示数据集 + Alembic 约束 |
+| `approvals` | Agent 提出的待审批动作与执行结果 | Alembic 0007 + 服务层 |
 
 迁移：
 
@@ -362,7 +438,10 @@ uv run alembic current
 - 规则优先：关键词 + 权限 + 风险
 - 规则返回 `unknown` 且配置了模型密钥时，调用 LLM 分类器兜底
 - 支持一次请求多个意图（售前 + 售后）
-- 子 Agent 异常被捕获，只降级对应分支
+- 子 Agent 调用带超时与指数退避重试（`AGENT_NODE_TIMEOUT_SECONDS` / `AGENT_MAX_RETRIES`）
+- 节点失败返回结构化 `error_code`（如 `shopping_timeout`），混合意图保留其他分支的成功结果
+- 图级异常返回统一友好回复并带 `supervisor_failed`，不把 500 抛给前端
+- 显式设置 `recursion_limit`，避免异常循环
 - 最终结果统一由 Supervisor 返回，`handoff` 记录参与的子 Agent
 
 ### Shopping Agent
@@ -453,7 +532,7 @@ uv run pytest
 uv run pytest --cov=shopmind --cov-report=term-missing
 ```
 
-- 29 个测试，覆盖率 85%
+- 38 个测试，覆盖率 88%
 - `tests/conftest.py` 默认关闭数据库、Redis、Milvus、OIDC、Sentry、OTel、Langfuse 和模型密钥
 - SQL 仓储用 SQLite 覆盖真实查询路径
 - 限流用 fakeredis + Lua 覆盖
@@ -481,12 +560,15 @@ kubectl apply -f k8s/deployment.yaml -f k8s/service.yaml
 
 ## 路线图
 
-- [ ] 审批执行接口：`/approvals` + 审批落库 + 幂等执行
-- [ ] Seller/Service 动作真正落库（建工单、转人工）
+- [x] 审批执行接口：`/approvals` + 审批落库 + 幂等执行
+- [x] 转人工工单落库（`tickets.type=handoff`，状态 `queued`）
+- [x] 商城首页 / 商品列表 / 商品详情 / 订单 / 运营问数
+- [x] 前端结构化结果渲染（商品卡、订单卡、指标卡、图表）
+- [ ] 退款/补偿动作真正执行（审批后幂等执行）
 - [ ] Milvus Embedding 接入：商品/政策混合召回
 - [ ] LLM 工具调用：子 Agent 用 function calling 自主选工具
-- [ ] SSE 流式输出与前端图表渲染
-- [ ] Postgres checkpointer 替换 InMemorySaver
+- [x] SSE 流式输出
+- [x] Postgres checkpointer 替换 InMemorySaver（含 `/chat/state` 与 `/chat/resume`）
 - [ ] 指标注册表 YAML + SQL AST 校验 + 行数/超时限制
 - [ ] 评测扩展：工具轨迹、引用准确率、成本/延迟
 - [ ] GitOps / Canary / 压测

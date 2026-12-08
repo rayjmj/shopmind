@@ -4,14 +4,17 @@
 """
 
 from collections.abc import AsyncIterator
-from typing import Annotated
+from typing import Annotated, cast
 
 from fastapi import Depends, HTTPException, Request
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from shopmind.agent.runtime import get_fallback_checkpointer
 from shopmind.core.config import settings
 from shopmind.core.exceptions import AuthenticationError
 from shopmind.schemas import UserInfo
+from shopmind.services.approvals import ApprovalService
 from shopmind.services.chat import ChatService
 from shopmind.services.rate_limit import RateLimiter, RateLimitResult
 
@@ -68,7 +71,22 @@ async def rate_limit(
     return result
 
 
+def get_checkpointer(request: Request) -> BaseCheckpointSaver:
+    """应用生命周期创建的后端优先；测试/无 lifespan 时退回共享内存实现。"""
+    checkpointer = getattr(request.app.state, "checkpointer", None)
+    if checkpointer is not None:
+        return cast(BaseCheckpointSaver, checkpointer)
+    return get_fallback_checkpointer()
+
+
 async def chat_service(
     session: Annotated[AsyncSession | None, Depends(db_session)],
+    checkpointer: Annotated[BaseCheckpointSaver, Depends(get_checkpointer)],
 ) -> ChatService:
-    return ChatService(session)
+    return ChatService(session, checkpointer=checkpointer)
+
+
+async def approval_service(
+    session: Annotated[AsyncSession | None, Depends(db_session)],
+) -> ApprovalService:
+    return ApprovalService(session)

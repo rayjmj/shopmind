@@ -34,7 +34,7 @@ class UserRecord(Base):
 
 
 class CustomerRecord(Base):
-    """旧版业务用户表（demo 数据），用于把 OIDC 用户映射到客户 ID。"""
+    """演示业务客户表，用于把 OIDC 用户映射到 customer_id。"""
 
     __tablename__ = "users"
 
@@ -60,6 +60,7 @@ class ProductRecord(Base):
         JSON().with_variant(JSONB, "postgresql"), default=dict
     )
     description: Mapped[str] = mapped_column(String, default="")
+    image_url: Mapped[str | None] = mapped_column(String(512))
 
 
 class OrderRecord(Base):
@@ -105,4 +106,26 @@ class TicketRecord(Base):
     reason: Mapped[str] = mapped_column(String)
     status: Mapped[str] = mapped_column(String(32))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ApprovalRecord(Base):
+    """待审批动作：Agent 只提议，用户确认后才执行高风险操作。"""
+
+    __tablename__ = "approvals"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(255), index=True)
+    session_id: Mapped[str] = mapped_column(String(128), default="default")
+    action: Mapped[str] = mapped_column(String(64))
+    payload: Mapped[dict[str, Any]] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"), default=dict
+    )
+    status: Mapped[str] = mapped_column(String(32), default="pending", index=True)
+    result: Mapped[dict[str, Any] | None] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
