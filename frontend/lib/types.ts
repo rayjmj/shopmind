@@ -20,6 +20,14 @@ export type PendingAction = {
   requires_approval: boolean;
 };
 
+export type ToolCallTrace = {
+  tool: string;
+  args: Record<string, unknown>;
+  status: "ok" | "error";
+  latency_ms: number;
+  result_summary: string;
+};
+
 export type Approval = {
   id: string;
   user_id: string;
@@ -43,6 +51,8 @@ export type ChatResult = {
   requires_approval: boolean;
   handoff: string[];
   confidence: number;
+  handoff_suggested?: boolean;
+  tool_trace?: ToolCallTrace[];
   error_code?: string | null;
   error_message?: string | null;
 };

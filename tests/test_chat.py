@@ -86,6 +86,40 @@ def test_analyst_refund_metrics(client):
     assert data["agent"] == "supervisor"
 
 
+def test_analyst_pre_sales_is_not_forced_to_analytics(client):
+    _login(ANALYST)
+
+    resp = client.post(
+        "/chat", json={"message": "推荐 200 元以内的油皮洗面奶"}
+    )
+
+    data = resp.json()
+    assert data["intent"] == "pre_sales"
+    assert any(item["type"] == "product" for item in data["findings"])
+
+
+def test_unknown_intent_suggests_handoff(client):
+    _login(CUSTOMER)
+
+    resp = client.post("/chat", json={"message": "今天天气怎么样"})
+
+    data = resp.json()
+    assert data["intent"] == "unknown"
+    assert data["handoff_suggested"] is True
+    assert "转人工" in data["answer"]
+
+
+def test_consumer_analytics_is_not_treated_as_handoff(client):
+    _login(CUSTOMER)
+
+    resp = client.post("/chat", json={"message": "最近30天退款率"})
+
+    data = resp.json()
+    assert data["intent"] == "unknown"
+    assert data["handoff_suggested"] is False
+    assert "运营端" in data["answer"]
+
+
 def test_consumer_cannot_access_analytics(client):
     _login(CUSTOMER)
 

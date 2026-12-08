@@ -33,9 +33,10 @@ ShopMind 不是三个并列的 Agent Demo，而是一个有统一账号体系、
 | 前端商城与运营台 | ✅ | Next.js：商品、订单、智能客服抽屉、运营问数 |
 | 前端结构化结果 | ✅ | 商品卡、订单卡、指标卡、柱状图/折线图 |
 | 转人工工单 | ✅ | `POST /support/handoff` 写入 `tickets`（演示队列） |
-| 审批执行接口 | 🚧 | 当前返回 `pending_action`，审批落库与执行接口为下一步 |
-| 流式 SSE | 🚧 | 当前一次性返回 JSON |
-| LLM 工具调用 | 🚧 | 领域逻辑目前确定性执行，LLM 负责兜底意图分类 |
+| 审批执行接口 | ✅ | `approvals` 落库 + `POST /approvals/{id}/decision`，审批后写 `tickets` |
+| 流式 SSE | ✅ | `POST /chat/stream`，事件 `start → meta → delta* → result → done` |
+| 会话恢复 | ✅ | `AsyncPostgresSaver` + `GET /chat/state` / `POST /chat/resume` |
+| LLM 工具调用 | ✅ | 售后 PoC：`list_recent_orders` / `get_shipment` / `ask_policy`，带 Tool Trace 与确定性回退 |
 
 ## 角色与场景
 
@@ -186,9 +187,11 @@ shopmind/
 │   │   ├── supervisor.py          # 路由、合并、降级
 │   │   ├── state.py               # CaseState
 │   │   ├── runtime.py             # 进程内 checkpointer 兜底
+│   │   ├── tools/                 # 售后只读工具
 │   │   └── subgraphs/
 │   │       ├── shopping.py
 │   │       ├── service.py
+│   │       ├── tool_service.py    # LLM 工具调用 PoC
 │   │       └── analyst.py
 │   │
 │   ├── services/
@@ -329,6 +332,8 @@ psql "$DATABASE_URL" -f sql/02_seed.sql
 | `AGENT_MAX_RETRIES` | `1` | 节点失败重试次数（指数退避） |
 | `AGENT_RETRY_BACKOFF_SECONDS` | `0.2` | 重试退避基数 |
 | `AGENT_RECURSION_LIMIT` | `20` | LangGraph 递归上限 |
+| `AGENT_TOOL_CALLING_ENABLED` | `false` | 是否启用售后 LLM 工具调用 PoC |
+| `AGENT_MAX_TOOL_CALLS` | `4` | 单次请求最大工具调用次数 |
 | `MILVUS_URI` | 空 | Milvus 地址 |
 | `MILVUS_TOKEN` | 空 | Milvus 认证 token |
 | `MILVUS_COLLECTION` | `knowledge` | 默认集合名 |
@@ -443,6 +448,24 @@ uv run alembic current
 - 图级异常返回统一友好回复并带 `supervisor_failed`，不把 500 抛给前端
 - 显式设置 `recursion_limit`，避免异常循环
 - 最终结果统一由 Supervisor 返回，`handoff` 记录参与的子 Agent
+
+### LLM 工具调用（售后 PoC）
+
+开启 `AGENT_TOOL_CALLING_ENABLED=true` 后，多步/模糊售后请求会走 `tool_service` 子图：
+
+| 工具 | 作用 |
+|---|---|
+| `list_recent_orders` | 列出当前客户最近订单，确认“上周那单”等指代 |
+| `get_shipment` | 查询物流，订单归属由服务端校验 |
+| `ask_policy` | 查询售后政策 |
+
+约束：
+
+- `customer_id` 由闭包注入，不出现在工具参数 schema 里
+- 工具只读；退款/转人工仍返回 `pending_action`
+- 最多 `AGENT_MAX_TOOL_CALLS` 次工具调用
+- 失败/超时自动回退确定性售后链路
+- 每次调用写入 `tool_trace`，前端渲染为工具时间线
 
 ### Shopping Agent
 
@@ -566,7 +589,7 @@ kubectl apply -f k8s/deployment.yaml -f k8s/service.yaml
 - [x] 前端结构化结果渲染（商品卡、订单卡、指标卡、图表）
 - [ ] 退款/补偿动作真正执行（审批后幂等执行）
 - [ ] Milvus Embedding 接入：商品/政策混合召回
-- [ ] LLM 工具调用：子 Agent 用 function calling 自主选工具
+- [x] LLM 工具调用：售后子图 function calling PoC（只读工具 + Tool Trace）
 - [x] SSE 流式输出
 - [x] Postgres checkpointer 替换 InMemorySaver（含 `/chat/state` 与 `/chat/resume`）
 - [ ] 指标注册表 YAML + SQL AST 校验 + 行数/超时限制

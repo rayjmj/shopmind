@@ -9,6 +9,7 @@ from shopmind.schemas.agent import (
     Intent,
     PendingAction,
     Scope,
+    ToolCallTrace,
 )
 from shopmind.schemas.approval import Approval, ApprovalDecision
 from shopmind.schemas.auth import UserInfo
@@ -67,6 +68,7 @@ __all__ = [
     "Shipment",
     "SupportHandoffRequest",
     "SupportHandoffResponse",
+    "ToolCallTrace",
     "TrendPoint",
     "UserInfo",
 ]

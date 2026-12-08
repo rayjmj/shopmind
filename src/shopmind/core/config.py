@@ -47,6 +47,10 @@ class Settings(BaseSettings):
     agent_retry_backoff_seconds: float = Field(default=0.2, ge=0)
     agent_recursion_limit: int = Field(default=20, ge=1, le=100)
 
+    # LLM 工具调用（售后 PoC）：默认关闭，开启后仅对多步/模糊售后请求生效
+    agent_tool_calling_enabled: bool = False
+    agent_max_tool_calls: int = Field(default=4, ge=1, le=10)
+
     # 认证 / OIDC
     session_secret: SecretStr = SecretStr(DEV_SESSION_SECRET)
     cookie_secure: bool = False

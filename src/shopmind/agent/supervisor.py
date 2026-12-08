@@ -16,6 +16,7 @@ from shopmind.agent.subgraphs import (
     build_analyst_graph,
     build_service_graph,
     build_shopping_graph,
+    build_tool_service_graph,
 )
 from shopmind.core.config import settings
 from shopmind.repositories.analytics import AnalyticsRepository
@@ -98,16 +99,40 @@ _FAILURE_ANSWERS = {
     Intent.ANALYTICS: "经营分析暂时不可用，请稍后再试。",
 }
 
+_TOOL_HINTS = (
+    "订单",
+    "物流",
+    "到哪",
+    "上周",
+    "昨天",
+    "那个",
+    "这单",
+    "过敏",
+    "退款",
+    "退货",
+    "换货",
+    "投诉",
+)
+
+
+def _should_use_tools(request: AgentRequest) -> bool:
+    """多步/模糊售后请求才走 LLM 工具调用；简单请求保留确定性路径。"""
+    if not request.customer_id:
+        return False
+    message = request.message
+    hits = sum(1 for keyword in _TOOL_HINTS if keyword in message)
+    return hits >= 2 or len(message) >= 24
+
 
 def classify(request: AgentRequest) -> list[Intent]:
-    """先规则路由，等评测稳定后再接小模型分类器。"""
-    if request.scope == Scope.ANALYST:
-        return [Intent.ANALYTICS]
-
+    """先规则路由；角色只控制分析权限，不直接决定所有意图。"""
     message = request.message
-    # 消费端问「退款率/销售额」属于经营分析，不路由到售后
+    is_analyst = request.role == "analyst" or request.scope == Scope.ANALYST
+
+    # 经营指标优先识别，但只有分析师能进入分析子图
     if any(keyword in message.lower() for keyword in _STRONG_ANALYTICS_KEYWORDS):
-        return [Intent.UNKNOWN]
+        return [Intent.ANALYTICS] if is_analyst else [Intent.UNKNOWN]
+
     intents: list[Intent] = []
     if any(keyword in message for keyword in _AFTER_SALES_KEYWORDS):
         intents.append(Intent.AFTER_SALES)
@@ -116,20 +141,29 @@ def classify(request: AgentRequest) -> list[Intent]:
     if intents:
         return intents
     if any(keyword in message.lower() for keyword in _ANALYTICS_KEYWORDS):
-        return [Intent.UNKNOWN]
+        return [Intent.ANALYTICS] if is_analyst else [Intent.UNKNOWN]
     return [Intent.UNKNOWN]
 
 
 def _unknown_result(request: AgentRequest) -> AgentResult:
-    if any(keyword in request.message.lower() for keyword in _ANALYTICS_KEYWORDS):
+    is_analytics = any(
+        keyword in request.message.lower() for keyword in _ANALYTICS_KEYWORDS
+    )
+    if is_analytics:
         answer = "经营分析只对运营端分析师开放；如果你要查商品或订单，我可以继续帮你。"
+        handoff_suggested = False
     else:
-        answer = "我可以帮你挑商品、查订单物流，或解答售后政策。可以再具体描述一下吗？"
+        answer = (
+            "抱歉，我暂时没理解你的问题。你可以换个说法，"
+            "或者转人工让客服帮你处理。"
+        )
+        handoff_suggested = True
     return AgentResult(
         agent=AgentName.SUPERVISOR,
         intent=Intent.UNKNOWN,
         answer=answer,
         confidence=0.3,
+        handoff_suggested=handoff_suggested,
     )
 
 
@@ -149,15 +183,20 @@ async def _invoke_subgraph(
     request: AgentRequest,
     *,
     node: str,
+    messages: list[Any] | None = None,
 ) -> AgentResult:
     """带超时与重试地执行一个子图；失败后抛出 AgentNodeError。"""
     attempts = settings.agent_max_retries + 1
     last_error: AgentNodeError | None = None
 
+    payload: dict[str, Any] = {"request": request.model_dump()}
+    if messages is not None:
+        payload["messages"] = messages
+
     for attempt in range(attempts):
         try:
             output = await asyncio.wait_for(
-                graph.ainvoke({"request": request.model_dump()}),
+                graph.ainvoke(payload),
                 timeout=settings.agent_node_timeout_seconds,
             )
             return AgentResult.model_validate(output["result"])
@@ -230,11 +269,17 @@ def _merge(results: list[AgentResult]) -> AgentResult:
         agent=AgentName.SUPERVISOR,
         intent=Intent.MIXED,
         answer="\n\n".join(sections),
+        tool_trace=[
+            trace for result in results for trace in result.tool_trace
+        ],
         findings=[finding for result in results for finding in result.findings],
         citations=citations,
         pending_action=pending,
         confidence=min(result.confidence for result in results),
         handoff=[result.agent for result in results],
+        handoff_suggested=any(
+            result.handoff_suggested for result in results
+        ),
         error_code=",".join(code for code, _ in errors) if errors else None,
         error_message=(
             "; ".join(message for _, message in errors if message) or None
@@ -270,6 +315,7 @@ def build_supervisor(
                 intents = llm_intents
 
         results: list[dict[str, Any]] = []
+        messages = state.get("messages", [])
         for intent in intents:
             entry = graphs.get(intent)
             if entry is None:
@@ -277,8 +323,42 @@ def build_supervisor(
                 continue
 
             node, graph = entry
+            use_tools = (
+                intent == Intent.AFTER_SALES
+                and settings.agent_tool_calling_enabled
+                and settings.has_api_key
+                and bool(request.customer_id)
+                and _should_use_tools(request)
+            )
             try:
-                result = await _invoke_subgraph(graph, request, node=node)
+                if use_tools:
+                    tool_graph = build_tool_service_graph(
+                        OrderRepository(session), request.customer_id or ""
+                    )
+                    try:
+                        result = await _invoke_subgraph(
+                            tool_graph,
+                            request,
+                            node="service_tools",
+                            messages=messages,
+                        )
+                    except AgentNodeError as exc:
+                        # 工具调用失败/超时：回退到确定性售后链路
+                        logger.warning(
+                            "tool_calling_fallback",
+                            code=exc.code,
+                            error=str(exc),
+                        )
+                        result = await _invoke_subgraph(
+                            graph,
+                            request,
+                            node=node,
+                            messages=messages,
+                        )
+                else:
+                    result = await _invoke_subgraph(
+                        graph, request, node=node, messages=messages
+                    )
             except AgentNodeError as exc:
                 logger.error(
                     "sub_agent_unavailable", node=exc.node, code=exc.code

@@ -52,6 +52,8 @@ def _to_response(result: AgentResult, session_id: str) -> ChatResponse:
         requires_approval=result.requires_approval,
         handoff=result.handoff,
         confidence=result.confidence,
+        handoff_suggested=result.handoff_suggested,
+        tool_trace=result.tool_trace,
         error_code=result.error_code,
         error_message=result.error_message,
     )

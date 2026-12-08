@@ -54,6 +54,16 @@ class PendingAction(BaseModel):
     requires_approval: bool = True
 
 
+class ToolCallTrace(BaseModel):
+    """一次工具调用的可观测记录，供前端时间线展示。"""
+
+    tool: str
+    args: dict[str, Any] = Field(default_factory=dict)
+    status: Literal["ok", "error"] = "ok"
+    latency_ms: float = 0.0
+    result_summary: str = ""
+
+
 class AgentRequest(BaseModel):
     message: str
     user_id: str
@@ -73,6 +83,10 @@ class AgentResult(BaseModel):
     pending_action: PendingAction | None = None
     confidence: float = 0.0
     handoff: list[AgentName] = Field(default_factory=list)
+    handoff_suggested: bool = Field(
+        default=False, description="意图无法解析时建议转人工"
+    )
+    tool_trace: list[ToolCallTrace] = Field(default_factory=list)
     error_code: str | None = Field(
         default=None, description="可观测的错误码，例如 shopping_timeout"
     )

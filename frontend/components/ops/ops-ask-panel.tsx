@@ -14,6 +14,7 @@ import {
 import { CitationList } from "@/components/chat/citation-list";
 import { FindingList } from "@/components/chat/finding-renderer";
 import { Markdown } from "@/components/chat/markdown";
+import { ToolTrace } from "@/components/chat/tool-trace";
 import { SimpleBarChart, SimpleLineChart } from "@/components/charts/simple-chart";
 import { streamChat } from "@/lib/api";
 import { formatCurrency } from "@/lib/format";
@@ -175,6 +176,7 @@ export function OpsAskPanel({ overview }: { overview: AnalyticsOverview }) {
                       className="mt-3"
                     />
                     <CitationList citations={message.result.citations} />
+                    <ToolTrace calls={message.result.tool_trace ?? []} />
                     {message.result.error_code && (
                       <p className="mt-2 rounded-lg bg-rose-50 px-2 py-1 text-[10px] text-rose-600">
                         错误码：{message.result.error_code}

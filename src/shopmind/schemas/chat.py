@@ -4,7 +4,14 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from shopmind.schemas.agent import AgentName, Citation, Finding, Intent, PendingAction
+from shopmind.schemas.agent import (
+    AgentName,
+    Citation,
+    Finding,
+    Intent,
+    PendingAction,
+    ToolCallTrace,
+)
 
 
 class ChatContext(BaseModel):
@@ -38,6 +45,8 @@ class ChatResponse(BaseModel):
     requires_approval: bool = False
     handoff: list[AgentName] = Field(default_factory=list)
     confidence: float = 0.0
+    handoff_suggested: bool = False
+    tool_trace: list[ToolCallTrace] = Field(default_factory=list)
     error_code: str | None = None
     error_message: str | None = None
 

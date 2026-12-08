@@ -15,6 +15,7 @@ import {
 import { CitationList } from "@/components/chat/citation-list";
 import { Markdown } from "@/components/chat/markdown";
 import { FindingList } from "@/components/chat/finding-renderer";
+import { ToolTrace } from "@/components/chat/tool-trace";
 import { useSupport } from "@/components/support/support-context";
 import {
   apiFetch,
@@ -368,6 +369,16 @@ export function SupportWidget() {
                       className="mt-2"
                     />
                     <CitationList citations={message.result.citations} />
+                    <ToolTrace calls={message.result.tool_trace ?? []} />
+                    {message.result.handoff_suggested && (
+                      <button
+                        type="button"
+                        onClick={() => setShowHandoff(true)}
+                        className="mt-2 rounded-lg bg-indigo-600 px-2.5 py-1.5 text-[11px] font-medium text-white hover:bg-indigo-700"
+                      >
+                        转人工
+                      </button>
+                    )}
                     {message.result.error_code && (
                       <p className="mt-2 rounded-lg bg-rose-50 px-2 py-1 text-[10px] text-rose-600">
                         错误码：{message.result.error_code}
@@ -536,18 +547,11 @@ export function SupportWidget() {
               )}
             </button>
           </div>
-          <div className="mt-2 flex items-center justify-between text-[10px] text-slate-400">
+          <div className="mt-2 flex items-center justify-start text-[10px] text-slate-400">
             <span className="flex items-center gap-1">
               <ShieldCheck className="h-3 w-3" />
               AI 回答仅供参考
             </span>
-            <button
-              type="button"
-              onClick={() => setShowHandoff(true)}
-              className="font-medium text-slate-500 hover:text-indigo-600"
-            >
-              转人工 →
-            </button>
           </div>
         </div>
       </section>
