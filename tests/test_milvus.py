@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from agent_portfolio.services.vector_store import MilvusVectorStore
+from shopmind.services.vector_store import MilvusVectorStore
 
 
 class FakeSchema:

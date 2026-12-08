@@ -1,10 +1,10 @@
 apiVersion: v1
 kind: Service
 metadata:
-  name: agent-portfolio-api
+  name: shopmind-api
 spec:
   selector:
-    app: agent-portfolio-api
+    app: shopmind-api
   ports:
     - name: http
       port: 80

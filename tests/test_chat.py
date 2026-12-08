@@ -1,111 +1,127 @@
-"""分层回归测试：图、service、/chat 接口，全程不调用真实模型。"""
-
-import asyncio
+"""Supervisor 链路测试：路由、跨 Agent 合并、限流与观测。"""
 
 import pytest
 from fastapi.testclient import TestClient
-from langchain_core.language_models.fake_chat_models import FakeListChatModel
-from langgraph.graph.state import CompiledStateGraph
-from pydantic import SecretStr
 
-from agent_portfolio.agent.graphs.chat import build_chat_graph
-from agent_portfolio.agent.runtime import reset_chat_graph
-from agent_portfolio.api.deps import chat_service
-from agent_portfolio.core.checkpointer import create_checkpointer
-from agent_portfolio.core.config import settings
-from agent_portfolio.main import app
-from agent_portfolio.services.chat import ChatService
+from shopmind.api.deps import current_user, rate_limit
+from shopmind.main import app
+from shopmind.schemas import UserInfo
 
-
-def _graph_with(replies: list[str]) -> CompiledStateGraph:
-    return build_chat_graph(
-        model=FakeListChatModel(responses=replies),
-        checkpointer=create_checkpointer(),
-    )
-
-
-def test_graph_returns_model_answer():
-    graph = _graph_with(["你好，我是演示助手"])
-
-    result = graph.invoke(
-        {"messages": [("user", "在吗")]},
-        config={"configurable": {"thread_id": "t1"}},
-    )
-
-    assert result["messages"][-1].content == "你好，我是演示助手"
-
-
-def test_same_thread_keeps_history():
-    graph = _graph_with(["第一轮", "第二轮"])
-    config = {"configurable": {"thread_id": "s1"}}
-
-    graph.invoke({"messages": [("user", "第一问")]}, config=config)
-    graph.invoke({"messages": [("user", "第二问")]}, config=config)
-
-    messages = graph.get_state(config).values["messages"]
-    # System Message 不落库，只有每轮的用户与模型消息
-    assert [m.type for m in messages] == ["human", "ai", "human", "ai"]
-
-
-def test_service_returns_model_text():
-    service = ChatService(_graph_with(["服务层回答"]))
-
-    answer = asyncio.run(service.reply(message="你好", session_id="svc", user_id="u1"))
-
-    assert answer == "服务层回答"
+CUSTOMER = UserInfo(
+    sub="oidc-u1", name="张三", role="customer", customer_id="u001"
+)
+ANALYST = UserInfo(
+    sub="oidc-a1", name="分析员", role="analyst", customer_id="a001"
+)
 
 
 @pytest.fixture
-def graph() -> CompiledStateGraph:
-    return _graph_with(["好的", "又见面了"])
-
-
-@pytest.fixture
-def client(graph):
-    app.dependency_overrides[chat_service] = lambda: ChatService(graph)
+def client():
     with TestClient(app) as test_client:
         yield test_client
     app.dependency_overrides.clear()
 
 
-def test_chat_endpoint(client):
+def _login(user: UserInfo) -> None:
+    app.dependency_overrides[current_user] = lambda: user
+
+
+def test_pre_sales_recommendation(client):
+    _login(CUSTOMER)
+
+    resp = client.post(
+        "/chat",
+        json={"message": "推荐适合油皮的洗面奶，200元以内"},
+    )
+
+    data = resp.json()
+    assert resp.status_code == 200
+    assert data["agent"] == "supervisor"
+    assert data["intent"] == "pre_sales"
+    assert any(item["type"] == "product" for item in data["findings"])
+    assert "洁面" in data["answer"]
+
+
+def test_after_sales_logistics(client):
+    _login(CUSTOMER)
+
+    resp = client.post("/chat", json={"message": "我的订单到哪了"})
+
+    data = resp.json()
+    assert data["intent"] == "after_sales"
+    assert "顺丰" in data["answer"]
+    assert any(item["type"] == "order" for item in data["findings"])
+
+
+def test_mixed_intents_require_approval(client):
+    _login(CUSTOMER)
+
+    resp = client.post(
+        "/chat",
+        json={
+            "message": "我上周买的洗面奶用了过敏，能退吗？顺便推荐敏感肌能用的面霜"
+        },
+    )
+
+    data = resp.json()
+    assert data["intent"] == "mixed"
+    assert data["requires_approval"] is True
+    assert data["pending_action"]["action"] == "create_after_sale_ticket"
+    assert any(item["type"] == "product" for item in data["findings"])
+    assert any(citation["source"] == "policy" for citation in data["citations"])
+    assert data["handoff"] == ["shopping", "service"] or set(data["handoff"]) == {
+        "shopping",
+        "service",
+    }
+
+
+def test_analyst_refund_metrics(client):
+    _login(ANALYST)
+
+    resp = client.post("/chat", json={"message": "最近30天退款率"})
+
+    data = resp.json()
+    assert data["intent"] == "analytics"
+    assert "退款率" in data["answer"]
+    assert data["agent"] == "supervisor"
+
+
+def test_consumer_cannot_access_analytics(client):
+    _login(CUSTOMER)
+
+    resp = client.post("/chat", json={"message": "最近30天退款率"})
+
+    data = resp.json()
+    assert data["intent"] == "unknown"
+    assert "运营端" in data["answer"]
+
+
+def test_chat_sets_rate_limit_headers(client):
     resp = client.post("/chat", json={"message": "你好"})
 
-    assert resp.status_code == 200
-    assert resp.json() == {"answer": "好的", "session_id": "default"}
+    assert resp.headers["X-RateLimit-Limit"] == "30"
+    assert resp.headers["X-RateLimit-Remaining"] == "30"
 
 
-def test_chat_endpoint_reuses_session_history(client, graph):
-    client.post("/chat", json={"message": "你好", "session_id": "web"})
-    resp = client.post("/chat", json={"message": "还认识我吗", "session_id": "web"})
+def test_chat_returns_429_when_rate_limited(client):
+    from fastapi import HTTPException
 
-    assert resp.json()["answer"] == "又见面了"
-    state = graph.get_state({"configurable": {"thread_id": "web"}})
-    assert len(state.values["messages"]) == 4
+    def deny() -> None:
+        raise HTTPException(
+            status_code=429,
+            detail="too many",
+            headers={"Retry-After": "60"},
+        )
 
+    app.dependency_overrides[rate_limit] = deny
+    resp = client.post("/chat", json={"message": "你好"})
 
-def test_chat_rejects_empty_message(client):
-    assert client.post("/chat", json={"message": ""}).status_code == 422
-
-
-def test_health(client):
-    assert client.get("/health").json()["status"] == "ok"
-
-
-def test_missing_api_key_maps_to_503(monkeypatch):
-    reset_chat_graph()
-    monkeypatch.setattr(settings, "openai_api_key", SecretStr(""))
-
-    with TestClient(app) as test_client:
-        resp = test_client.post("/chat", json={"message": "你好"})
-
-    assert resp.status_code == 503
-    assert "OPENAI_API_KEY" in resp.json()["detail"]
+    assert resp.status_code == 429
+    assert resp.headers["Retry-After"] == "60"
 
 
 def test_request_id_is_generated_and_echoed(client):
     generated = client.get("/health")
-
     assert generated.headers.get("X-Request-ID")
 
     echoed = client.get("/health", headers={"X-Request-ID": "req-123"})
@@ -128,30 +144,8 @@ def test_metrics_endpoint(client):
     assert "http_requests_total" in resp.text
 
 
-def test_chat_sets_rate_limit_headers(client):
-    resp = client.post("/chat", json={"message": "你好"})
-
-    assert resp.headers["X-RateLimit-Limit"] == "30"
-    assert resp.headers["X-RateLimit-Remaining"] == "30"
-
-
-def test_chat_returns_429_when_rate_limited(client):
-    from fastapi import HTTPException
-
-    from agent_portfolio.api.deps import rate_limit
-
-    def deny() -> None:
-        raise HTTPException(
-            status_code=429,
-            detail="too many",
-            headers={"Retry-After": "60"},
-        )
-
-    app.dependency_overrides[rate_limit] = deny
-    resp = client.post("/chat", json={"message": "你好"})
-
-    assert resp.status_code == 429
-    assert resp.headers["Retry-After"] == "60"
+def test_health(client):
+    assert client.get("/health").json()["status"] == "ok"
 
 
 def test_readiness_reports_disabled_services(client):

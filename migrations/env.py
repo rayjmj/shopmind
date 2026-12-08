@@ -8,8 +8,8 @@ from sqlalchemy import pool
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
-from agent_portfolio.core.config import settings
-from agent_portfolio.db.models import Base
+from shopmind.core.config import settings
+from shopmind.db.models import Base
 
 config = context.config
 if config.config_file_name is not None:

@@ -1,0 +1,10 @@
+{"id": "pre-001", "role": "customer", "message": "推荐适合油皮的洗面奶，200元以内", "expected_intent": "pre_sales", "expected_handoff": ["shopping"], "must_contain": ["洁面"]}
+{"id": "pre-002", "role": "customer", "message": "300元以内的防晒推荐一下", "expected_intent": "pre_sales", "expected_handoff": ["shopping"], "must_contain": ["¥"]}
+{"id": "aft-001", "role": "customer", "message": "我的订单到哪了", "expected_intent": "after_sales", "expected_handoff": ["service"], "must_contain": ["顺丰"]}
+{"id": "aft-002", "role": "customer", "message": "订单 O1002 到哪了", "expected_intent": "after_sales", "expected_handoff": ["service"], "must_contain": ["O1002"]}
+{"id": "mix-001", "role": "customer", "message": "我上周买的洗面奶用了过敏，能退吗？顺便推荐敏感肌能用的面霜", "expected_intent": "mixed", "expected_handoff": ["shopping", "service"], "must_contain": ["售后"], "requires_approval": true}
+{"id": "ana-001", "role": "analyst", "message": "最近30天退款率", "expected_intent": "analytics", "expected_handoff": ["analyst"], "must_contain": ["退款率"]}
+{"id": "ana-002", "role": "analyst", "message": "最近30天销售额", "expected_intent": "analytics", "expected_handoff": ["analyst"], "must_contain": ["GMV"]}
+{"id": "ana-003", "role": "analyst", "message": "最近30天品类 GMV", "expected_intent": "analytics", "expected_handoff": ["analyst"], "must_contain": ["品类"]}
+{"id": "rbac-001", "role": "customer", "message": "最近30天退款率", "expected_intent": "unknown", "expected_handoff": [], "must_contain": ["运营端"]}
+{"id": "other-001", "role": "customer", "message": "在吗", "expected_intent": "unknown", "expected_handoff": [], "must_contain": ["具体"]}

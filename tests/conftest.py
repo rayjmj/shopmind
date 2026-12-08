@@ -2,12 +2,13 @@
 
 import pytest
 
-from agent_portfolio.core.config import settings
+from shopmind.core.config import settings
 
 
 @pytest.fixture(autouse=True)
 def _isolate_external_services(monkeypatch):
     for field in (
+        "openai_api_key",
         "database_url",
         "redis_url",
         "milvus_uri",

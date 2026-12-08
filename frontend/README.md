@@ -1,4 +1,4 @@
-# Agent Portfolio · 前端
+# ShopMind · 前端
 
 Next.js 单页聊天演示，调用后端 `POST /chat`。
 

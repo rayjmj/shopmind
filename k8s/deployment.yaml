@@ -2,9 +2,9 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: agent-portfolio-api
+  name: shopmind-api
   labels:
-    app: agent-portfolio-api
+    app: shopmind-api
 spec:
   replicas: 1
   revisionHistoryLimit: 3
@@ -15,11 +15,11 @@ spec:
       maxUnavailable: 0
   selector:
     matchLabels:
-      app: agent-portfolio-api
+      app: shopmind-api
   template:
     metadata:
       labels:
-        app: agent-portfolio-api
+        app: shopmind-api
     spec:
       # 给优雅停机留出时间：preStop 5s + uvicorn 30s
       terminationGracePeriodSeconds: 40
@@ -34,7 +34,7 @@ spec:
       containers:
         - name: api
           # CI 在 main 分支推送到 ghcr.io/<owner>/<repo>:latest
-          image: ghcr.io/owner/agent-portfolio:latest
+          image: ghcr.io/owner/shopmind:latest
           ports:
             - name: http
               containerPort: 8000
@@ -47,10 +47,10 @@ spec:
             # - name: OTEL_EXPORTER_OTLP_ENDPOINT
             #   value: http://otel-collector.observability:4318
             # - name: OTEL_SERVICE_NAME
-            #   value: agent-portfolio
+            #   value: shopmind
           envFrom:
             - secretRef:
-                name: agent-portfolio-secrets
+                name: shopmind-secrets
           resources:
             requests:
               cpu: 100m

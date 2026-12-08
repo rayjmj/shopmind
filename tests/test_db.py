@@ -5,9 +5,9 @@ import asyncio
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 
-from agent_portfolio.db.models import Base, UserRecord
-from agent_portfolio.repositories.users import upsert_user
-from agent_portfolio.schemas import UserInfo
+from shopmind.db.models import Base, UserRecord
+from shopmind.repositories.users import upsert_user
+from shopmind.schemas import UserInfo
 
 
 def test_upsert_user_inserts_then_updates():
@@ -20,17 +20,31 @@ def test_upsert_user_inserts_then_updates():
         async with factory() as session:
             await upsert_user(
                 session,
-                UserInfo(sub="u1", name="张三", email="a@example.com"),
+                UserInfo(
+                    sub="u1",
+                    name="张三",
+                    email="a@example.com",
+                    role="customer",
+                    customer_id="u001",
+                ),
             )
             await upsert_user(
                 session,
-                UserInfo(sub="u1", name="张三丰", email="b@example.com"),
+                UserInfo(
+                    sub="u1",
+                    name="张三丰",
+                    email="b@example.com",
+                    role="analyst",
+                    customer_id="a001",
+                ),
             )
 
             record = await session.get(UserRecord, "u1")
             assert record is not None
             assert record.name == "张三丰"
             assert record.email == "b@example.com"
+            assert record.role == "analyst"
+            assert record.customer_id == "a001"
             assert record.last_login_at is not None
 
         await engine.dispose()

@@ -1,360 +1,512 @@
-# Agent Portfolio
+# ShopMind · 电商全链路智能 Agent
 
-一个**最小可运行**的 LangGraph + FastAPI 脚手架：先跑通「HTTP → service → 图 → 模型 → 响应」，
-再按 [docs/roadmap.md](docs/roadmap.md) 逐步加业务。
+<p>
+  <img alt="Python" src="https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white" />
+  <img alt="FastAPI" src="https://img.shields.io/badge/FastAPI-0.165-009688?logo=fastapi&logoColor=white" />
+  <img alt="LangGraph" src="https://img.shields.io/badge/LangGraph-1.2-1C3C3C" />
+  <img alt="PostgreSQL" src="https://img.shields.io/badge/PostgreSQL-19-336791?logo=postgresql&logoColor=white" />
+  <img alt="Milvus" src="https://img.shields.io/badge/Milvus-3.0-00A1EA" />
+  <img alt="Status" src="https://img.shields.io/badge/status-MVP-orange" />
+</p>
 
-当前能力：
+> 面向消费者与运营人员的多 Agent 电商助手：售前推荐、售后处理、经营问数，由 Supervisor 统一编排。
 
-- `POST /chat`：一次请求执行一轮图；同一个 `session_id` 复用历史消息（多轮对话）
-- 分层结构：`api → services → agent`，数据库读写走 `repositories`
-- OIDC 登录（Authlib，Authorization Code + PKCE），未配置时本地匿名访问
-- PostgreSQL + Alembic（`app_users` 表），Redis Lua 滑动窗口限流
-- Milvus 向量库客户端与 `MilvusVectorStore` 读写封装
-- 可观测性：structlog JSON、Prometheus `/metrics`、OpenTelemetry、Sentry、Langfuse
-- 测试不调用真实模型和外部服务（Fake Model / SQLite / fakeredis / Mock OIDC）
+ShopMind 不是三个并列的 Agent Demo，而是一个有统一账号体系、权限边界、共享数据层和可观测性闭环的电商智能体平台：
+
+- **消费者端**：商品搜索推荐、订单物流、退换货政策、投诉转人工
+- **运营端**：退款率、GMV、品类表现等经营问数
+- **跨 Agent 链路**：一条消息可以同时触发售前与售后，由 Supervisor 合并结果并挂起待审批动作
+
+## 当前状态
+
+| 能力 | 状态 | 说明 |
+|---|---|---|
+| Supervisor 路由 | ✅ | 规则优先，规则无法判断时可调用 LLM 分类器 |
+| Shopping / Service / Analyst 三个子图 | ✅ | LangGraph 子图，独立职责与数据权限 |
+| 跨 Agent 合并 | ✅ | 多意图拆解、结果合并、引用去重 |
+| OIDC 登录 + RBAC | ✅ | Keycloak，`role` / `customer_id` 通过 claims 注入 |
+| PostgreSQL + Alembic | ✅ | `app_users` 由迁移管理，业务表复用演示数据集 |
+| Redis Lua 限流 | ✅ | 滑动窗口，按用户/IP |
+| Milvus 接入 | ✅ | 客户端 + `MilvusVectorStore`；向量召回待接入 |
+| 可观测性 | ✅ | structlog、Prometheus、OTel、Sentry、Langfuse |
+| 离线评测 | ✅ | 10 条 golden set，CI 门禁 |
+| 审批执行接口 | 🚧 | 当前返回 `pending_action`，审批落库与执行接口为下一步 |
+| 流式 SSE / 图表渲染 | 🚧 | 当前一次性返回 JSON |
+| LLM 工具调用 | 🚧 | 领域逻辑目前确定性执行，LLM 负责兜底意图分类 |
+
+## 角色与场景
+
+| 角色 | 登录账号 | 能做什么 | 数据边界 |
+|---|---|---|---|
+| 消费者 | `demo / demo` | 售前推荐、查自己的订单物流、售后政策、申请售后 | 只能访问 `customer_id = u001` 的订单 |
+| 分析师 | `analyst / analyst` | GMV、退款率、品类表现、经营趋势 | 不能访问消费者订单明细与 PII |
+
+本地 Keycloak 已预置两个用户；`role` 与 `customer_id` 通过 Keycloak user attribute mapper 写入 ID token。
+
+## 两条黄金链路
+
+### 1. 售前 + 售后跨 Agent
+
+> 我上周买的洗面奶用了过敏，能退吗？顺便推荐敏感肌能用的面霜
+
+```text
+Supervisor
+  ├─ Service Agent：查订单 → 查退货政策 → 生成售后工单（待审批）
+  └─ Shopping Agent：按「敏感肌 + 面霜」筛选 → 推荐商品 → 返回引用
+Supervisor 合并：政策说明 + 推荐结果 + pending_action
+```
+
+实际输出示例：
+
+```text
+【售后处理】
+订单 O1001 可以申请售后。根据政策，化妆品拆封后原则上不支持无理由退货；
+若存在质量问题或过敏，请提供凭证，平台会协助处理。
+如果确认，我会创建售后工单，提交前需要你同意。
+
+【售前推荐】
+按适合敏感肌，我挑了这几款：
+1. 修护面霜 50g（润本堂） ¥269，库存 30
+需要我对比其中两款，或按预算再筛吗？
+```
+
+响应同时返回：
+
+- `intent = mixed`
+- `handoff = [service, shopping]`
+- `pending_action.action = create_after_sale_ticket`
+- `requires_approval = true`
+- 政策与商品 `citations`
+
+### 2. 经营问数
+
+> 最近 30 天退款率
+
+```text
+Supervisor → Analyst Agent
+  → 语义层指标 refund_rate
+  → 只读聚合查询
+  → 返回指标 + 口径引用 + 置信度
+```
+
+实际输出：
+
+```text
+最近 30 天：退款工单 3 张，订单 15 笔，退款率 20.0%。
+```
+
+消费者问同一个问题会被 Supervisor 拦截，返回「经营分析只对运营端分析师开放」。
+
+## 架构
+
+```text
+                         ┌──────────────────────────────┐
+用户 / 运营 ──HTTPS──►   │ FastAPI                      │
+                         │ OIDC 会话 · 限流 · 可观测性   │
+                         └──────────────┬───────────────┘
+                                        │
+                         ┌──────────────▼───────────────┐
+                         │ Supervisor (LangGraph)       │
+                         │ 意图 · 权限 · 合并 · 降级     │
+                         └───────┬────────┬─────────────┘
+                                 │        │
+             ┌───────────────────┘        └───────────────────┐
+             ▼                                                ▼
+┌─────────────────────┐   ┌─────────────────────┐   ┌─────────────────────┐
+│ Shopping Agent      │   │ Service Agent       │   │ Analyst Agent       │
+│ 售前搜索推荐         │   │ 售后/订单/退款       │   │ 经营问数             │
+└──────────┬──────────┘   └──────────┬──────────┘   └──────────┬──────────┘
+           │                         │                         │
+    Postgres + Milvus         Postgres + Policy         语义指标 + 只读 SQL
+```
+
+### 请求链路
+
+```text
+api/routers/chat.py
+  → api/deps.py（current_user / db_session / rate_limit / chat_service）
+  → services/chat.py（构造 AgentRequest，挂 Langfuse callback）
+  → agent/supervisor.py（路由 + 合并）
+  → agent/subgraphs/{shopping,service,analyst}.py
+  → services/{catalog,service_agent,analytics_agent}.py
+  → repositories/*（Postgres；无数据库时回退演示数据）
+```
+
+### 为什么需要 Supervisor
+
+| 原因 | 说明 |
+|---|---|
+| 工具与数据边界不同 | 商品、订单、指标不能混在一个超大 toolset 里 |
+| 风险等级不同 | 退款/补偿必须审批，问数必须只读 |
+| 上下文隔离 | 子 Agent 只拿到自己需要的信息，降低提示词注入影响面 |
+| 独立评测 | 每个 Agent 有独立 golden set 与指标 |
+| 故障隔离 | 单个子 Agent 失败只影响对应分支 |
+
+> 如果只有 2-3 个工具，单 Agent 更简单。ShopMind 选择多 Agent，是因为三类任务的权限、数据源、风险与评测口径完全不同。
+
+## 技术栈
+
+| 层 | 选型 |
+|---|---|
+| Web / API | FastAPI、Pydantic v2、Uvicorn |
+| Agent 编排 | LangGraph（Supervisor + 子图）、LangChain Core、可选 ChatOpenAI |
+| 数据 | PostgreSQL 19、SQLAlchemy 2 async、Alembic |
+| 向量库 | Milvus 3.0、pymilvus |
+| 缓存 / 限流 | Redis 7、Lua 滑动窗口 |
+| 身份 | Keycloak 26、Authlib OIDC + PKCE、Session Cookie |
+| 可观测性 | structlog、Prometheus、OpenTelemetry、Sentry、Langfuse |
+| 部署 | Docker、Kubernetes、GitHub Actions |
+| 质量 | pytest、ruff、mypy、离线评测门禁 |
 
 ## 目录结构
 
-```
-agent-portfolio/
-├── .github/workflows/
-│   ├── backend-ci.yml           # 后端 lint/type/test + 镜像扫描推送
-│   └── frontend-ci.yml          # 前端 lint/build + Vercel 部署
-├── frontend/                    # Next.js 聊天页，/api/* 代理到后端
-├── keycloak/realm.json          # 本地 Keycloak realm（用户 demo/demo）
-├── migrations/                  # Alembic 迁移脚本
-├── alembic.ini
-├── docker-compose.infra.yml     # 本地 Postgres + Redis + Keycloak
-├── docker-compose.milvus.yml    # 本地 Milvus standalone
-├── docker-compose.observability.yml  # 本地 Grafana LGTM
-│
-├── src/agent_portfolio/         # 后端核心包（一切 import 的起点）
-│   ├── __init__.py
-│   ├── __main__.py
-│   ├── cli.py                   # uv run agent-portfolio serve [--reload]
-│   ├── main.py                  # create_app：中间件、路由、lifespan
-│   │
-│   ├── api/                     # ① 接口层：只做 HTTP 适配
-│   │   ├── deps.py              # current_user / db_session / rate_limit / chat_service
-│   │   ├── errors.py            # 异常 → HTTP 状态码
-│   │   ├── middleware.py        # request_id + 访问日志
+```text
+shopmind/
+├── src/shopmind/
+│   ├── main.py                    # create_app：中间件、路由、lifespan
+│   ├── api/
+│   │   ├── deps.py                # 用户 / DB / 限流 / ChatService
+│   │   ├── errors.py              # 异常 → HTTP
+│   │   ├── middleware.py          # request_id + 访问日志
 │   │   └── routers/
-│   │       ├── __init__.py      # api_router 聚合
-│   │       ├── auth.py          # /auth/login|callback|logout|me
-│   │       ├── chat.py          # POST /chat
-│   │       └── health.py        # GET /health|/health/ready
+│   │       ├── auth.py            # OIDC 登录 / 回调 / 登出 / me
+│   │       ├── chat.py            # POST /chat
+│   │       └── health.py          # /health、/health/ready
 │   │
-│   ├── services/                # ② 应用层：编排用例，不依赖 FastAPI
-│   │   ├── auth.py              # OIDC claims → UserInfo
-│   │   ├── chat.py              # 一轮对话 + Langfuse 元数据
-│   │   ├── rate_limit.py        # Redis Lua 滑动窗口
-│   │   └── vector_store.py      # Milvus 向量读写
+│   ├── agent/
+│   │   ├── classifier.py          # 可选 LLM 意图分类
+│   │   ├── supervisor.py          # 路由、合并、降级
+│   │   ├── state.py               # CaseState
+│   │   ├── runtime.py             # 共享 checkpointer
+│   │   └── subgraphs/
+│   │       ├── shopping.py
+│   │       ├── service.py
+│   │       └── analyst.py
 │   │
-│   ├── agent/                   # ③ 智能体层：LangGraph 实现
-│   │   ├── state.py             # ChatState（messages + add_messages）
-│   │   ├── prompts.py           # System Message 构造
-│   │   ├── nodes/chat.py        # 节点：调用模型
-│   │   ├── graphs/chat.py       # 图组装：START → chat → END
-│   │   ├── tools/__init__.py    # 工具注册表 TOOLS（当前为空）
-│   │   └── runtime.py           # 图单例、线程安全编译、reset
+│   ├── services/
+│   │   ├── chat.py                # Supervisor 调用入口
+│   │   ├── catalog.py             # 售前筛选与推荐
+│   │   ├── service_agent.py       # 售后处理与待审批动作
+│   │   ├── analytics_agent.py     # 经营问数
+│   │   ├── auth.py                # claims → UserInfo
+│   │   ├── rate_limit.py          # Redis Lua
+│   │   └── vector_store.py        # Milvus 向量读写
 │   │
-│   ├── repositories/            # ④ 仓储层：只封装数据库读写
-│   │   └── users.py             # 按 OIDC sub 幂等 upsert
-│   │
-│   ├── db/                      # SQLAlchemy 模型
-│   │   ├── __init__.py
-│   │   └── models.py            # Base / UserRecord
-│   │
-│   ├── core/                    # ⑤ 基础设施：与业务无关
-│   │   ├── config.py            # 环境变量 / .env → Settings
-│   │   ├── checkpointer.py      # 会话记忆（当前 InMemorySaver）
-│   │   ├── database.py          # async engine / session factory
-│   │   ├── exceptions.py        # AppError / ConfigurationError / AuthenticationError
-│   │   ├── langfuse.py          # LLM 追踪客户端与 callback
-│   │   ├── milvus.py            # Milvus 客户端
-│   │   ├── lifespan.py          # 启动/关闭时创建与释放资源
-│   │   ├── logging.py           # structlog JSON + trace_id
-│   │   ├── oidc.py              # Authlib OIDC 客户端
-│   │   ├── redis.py             # Redis 客户端
-│   │   └── telemetry.py         # OTel 链路 + Sentry
-│   │
-│   └── schemas/                 # ⑥ 数据契约：Pydantic 模型
-│       ├── __init__.py
-│       ├── auth.py              # UserInfo
-│       └── chat.py              # ChatRequest / ChatResponse
+│   ├── repositories/              # SQL 查询与演示数据回退
+│   ├── db/models.py               # app_users + 演示业务表
+│   ├── core/                      # config / DB / Redis / OIDC / 观测
+│   ├── schemas/                   # AgentRequest / AgentResult / API 模型
+│   └── data/demo.py               # 无数据库时的演示数据
 │
-├── tests/
-│   ├── conftest.py              # 默认关闭所有外部依赖
-│   ├── test_auth.py
-│   ├── test_chat.py
-│   ├── test_db.py               # SQLite
-│   ├── test_langfuse.py
-│   ├── test_milvus.py
-│   └── test_rate_limit.py       # fakeredis + Lua
-│
-├── k8s/                         # Deployment / Service / 迁移 Job
-├── docs/                        # 需求、路线图
-├── Dockerfile                   # 非 root + 健康检查 + 优雅停机
-├── pyproject.toml               # uv 依赖 + ruff/mypy/pytest 配置
-└── uv.lock
+├── evals/
+│   ├── golden_set.jsonl
+│   └── run_eval.py
+├── migrations/                    # Alembic 0001-0003
+├── tests/                         # 29 个测试，覆盖率 85%
+├── frontend/                      # Next.js 演示页
+├── k8s/                           # Deployment / Service / 迁移 Job
+├── docker-compose.infra.yml       # Postgres + Redis + Keycloak
+├── docker-compose.milvus.yml      # Milvus standalone
+├── docker-compose.observability.yml
+└── Dockerfile
 ```
-
-### 分层与依赖方向
-
-请求链路：
-
-```
-api/routers/chat.py       # 参数校验、组装响应
-  → api/deps.py           # 注入用户 / 限流 / ChatService
-  → services/chat.py      # 用例：thread_id、调图、Langfuse 元数据
-  → agent/runtime.py      # 已编译的图（进程内单例）
-  → agent/graphs/chat.py  # 图结构
-  → agent/nodes/chat.py   # 调用模型
-```
-
-依赖只能向下，禁止反向：
-
-| 层 | 职责 | 不应该做 |
-|---|---|---|
-| `api/` | 路由、校验、依赖注入、异常映射 | 写业务逻辑、直接调模型 |
-| `services/` | 编排用例（一轮对话 / 一次登录） | 依赖 FastAPI 的 `Request` |
-| `agent/` | 状态、提示词、节点、工具、图、运行时 | 拼 HTTP 响应、读写数据库 |
-| `repositories/` | 数据库读写 | 业务规则 |
-| `db/` | SQLAlchemy 模型 | 查询编排 |
-| `core/` | 配置、DB/Redis 客户端、OIDC、可观测性 | 业务规则 |
-| `schemas/` | 请求 / 响应模型 | 复杂业务逻辑 |
-
-`agent/` 内部同样单向：`runtime → graphs → nodes → prompts / state`。
 
 ## 快速开始
 
-前置：Python 3.12、[uv](https://docs.astral.sh/uv/)、Docker（本地依赖）；前端可选，需要 Node 20+。
+前置：Python 3.12、[uv](https://docs.astral.sh/uv/)、Docker、Node 20+。
 
 ```bash
-# 1. 启动 Postgres + Redis + Keycloak（Keycloak 首次启动约 30s）
+# 1. 本地依赖
 docker compose -f docker-compose.infra.yml up -d
-# 若本机还没有 Milvus：
 docker compose -f docker-compose.milvus.yml up -d
 
-# 2. 安装依赖并配置
+# 2. 安装依赖
 uv sync
-cp .env.example .env          # 填入 OPENAI_API_KEY 等
 
-# 3. 建表
+# 3. 配置
+cp .env.example .env
+# 填入 OPENAI_API_KEY（可选，仅 LLM 分类兜底需要）
+# 确认 OIDC / DATABASE_URL / REDIS_URL / MILVUS_URI
+
+# 4. 迁移并初始化演示业务数据（已有的库可跳过 seed）
 uv run alembic upgrade head
+uv run python -m shopmind.scripts.seed_demo
 
-# 4. 启动
-uv run agent-portfolio serve --reload
+# 5. 启动后端
+uv run shopmind serve --reload
+
+# 6. 启动前端（另开终端）
+cd frontend && npm install && npm run dev
 ```
 
-本地 Keycloak（可选，用于登录）：
+打开 <http://localhost:3000>，用 `demo / demo` 登录后试：
 
-```bash
-# .env
-SESSION_SECRET=<随机值>        # 启用 OIDC 必须替换默认值
-OIDC_ISSUER=http://127.0.0.1:8080/realms/agent-portfolio
-OIDC_CLIENT_ID=agent-portfolio
-OIDC_CLIENT_SECRET=dev-secret
-OIDC_REDIRECT_URI=http://127.0.0.1:8000/auth/callback
-FRONTEND_URL=http://localhost:3000
-```
+- `推荐适合油皮的洗面奶，200元以内`
+- `我的订单到哪了`
+- `我上周买的洗面奶用了过敏，能退吗？顺便推荐敏感肌能用的面霜`
 
-Keycloak 控制台：<http://localhost:8080>（admin/admin），realm 已自动导入，
-测试用户 `demo / demo`。启用 OIDC 后 `/chat` 默认要求登录。
+分析端用 `analyst / analyst` 登录后试：
 
-如果从 Next 前端点「登录」，把 `OIDC_REDIRECT_URI` 设为
-`http://localhost:3000/api/auth/callback`（`/api/*` 会代理到后端），
-并在 IdP 中登记该地址；直接访问后端时用 `http://127.0.0.1:8000/auth/callback`。
+- `最近30天退款率`
+- `最近30天销售额`
+- `最近30天品类 GMV`
 
-```bash
-curl http://127.0.0.1:8000/health
-# {"status":"ok","model":"deepseek-chat"}
+### 本地 Keycloak
 
-curl -X POST http://127.0.0.1:8000/chat \
-  -H 'Content-Type: application/json' \
-  -d '{"message":"你好","session_id":"demo"}'
-# {"answer":"...","session_id":"demo"}
-```
+- 控制台：<http://localhost:8080>（`admin / admin`）
+- realm：`shopmind`
+- client：`shopmind`（secret `dev-secret`，PKCE S256）
+- 用户：`demo / demo`、`analyst / analyst`
+- 回调地址：
+  - `http://localhost:3000/api/auth/callback`（前端代理，推荐）
+  - `http://127.0.0.1:8000/auth/callback`
+  - `http://127.0.0.1:8001/auth/callback`
 
-> 未配置 OIDC 时本地以匿名用户运行；未配置 `OPENAI_API_KEY` 时服务仍能启动和跑测试，
-> 只有真正调用 `/chat` 才会报错。
+`SESSION_SECRET` 必须替换为随机值；生产环境设置 `COOKIE_SECURE=true`。
+如果重建 Keycloak 容器，使用 `keycloak/realm.json` 重新导入 realm。
 
-## 接口
+### 数据库说明
 
-| 方法 | 路径 | 说明 |
-|---|---|---|
-| GET | `/health` | 存活探针，返回当前模型名 |
-| GET | `/health/ready` | 就绪探针：检查 Postgres / Redis / Milvus |
-| GET | `/metrics` | Prometheus 指标 |
-| GET | `/auth/login` | 跳转 OIDC Provider |
-| GET | `/auth/callback` | 接收授权码、写入会话 Cookie |
-| POST | `/auth/logout` | 清除会话 |
-| GET | `/auth/me` | 当前登录用户 |
-| POST | `/chat` | `{message, session_id?}` → `{answer, session_id}` |
-
-`/chat` 响应包含 `X-Request-ID`、`X-RateLimit-Limit`、`X-RateLimit-Remaining`；
-超限时返回 `429` 与 `Retry-After`。完整 OpenAPI 见 `http://127.0.0.1:8000/docs`。
+演示数据默认沿用旧库 `agent_portfolio` 中的 `products / orders / order_items / shipments / tickets`；
+从零初始化可运行 `uv run python -m shopmind.scripts.seed_demo`（幂等、不覆盖已有行）。
+OIDC 用户写入独立的 `app_users` 表，避免与旧版 `users` 表冲突。
 
 ## 配置
 
-复制 `.env.example` 为 `.env`：
-
 | 变量 | 默认值 | 说明 |
 |---|---|---|
-| `ENVIRONMENT` | `local` | 环境名，写入日志与追踪资源 |
+| `ENVIRONMENT` | `local` | 日志/追踪环境名 |
 | `LOG_LEVEL` | `INFO` | 日志级别 |
-| `OPENAI_API_KEY` | 空 | OpenAI 兼容接口的密钥 |
-| `OPENAI_BASE_URL` | `https://api.deepseek.com/v1` | 模型服务地址 |
-| `CHAT_MODEL` | `deepseek-chat` | 模型名 |
-| `HOST` / `PORT` | `127.0.0.1` / `8000` | 服务监听地址 |
-| `SHUTDOWN_TIMEOUT_SECONDS` | `30` | 优雅停机等待时间 |
-| `SENTRY_DSN` | 空 | Sentry 异常上报；留空关闭 |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | 空 | OTLP HTTP 地址；留空关闭 |
-| `OTEL_SERVICE_NAME` | `agent-portfolio` | 追踪资源中的服务名 |
-| `OTEL_TRACES_SAMPLE_RATIO` | `0.1` | 链路采样率 |
-| `SESSION_SECRET` | 开发默认值 | 会话 Cookie 签名；启用 OIDC 必须替换 |
+| `OPENAI_API_KEY` | 空 | 可选；仅 LLM 分类兜底使用 |
+| `OPENAI_BASE_URL` | `https://api.deepseek.com/v1` | OpenAI 兼容接口 |
+| `CHAT_MODEL` | `deepseek-chat` | 分类模型 |
+| `SESSION_SECRET` | 开发默认值 | 会话签名；启用 OIDC 必须替换 |
 | `AUTH_REQUIRED` | 跟随 OIDC | 未登录是否拒绝 `/chat` |
-| `OIDC_ISSUER` | 空 | IdP issuer，例如 Keycloak realm URL |
-| `OIDC_CLIENT_ID` / `OIDC_CLIENT_SECRET` | 空 | OIDC 客户端凭据 |
-| `OIDC_REDIRECT_URI` | `http://127.0.0.1:8000/auth/callback` | 必须与 IdP 配置一致 |
-| `OIDC_SCOPES` | `openid email profile` | 请求的 scope |
-| `FRONTEND_URL` | `http://localhost:3000` | 登录成功后的跳转地址 |
-| `DATABASE_URL` | 空 | PostgreSQL；同步写法会自动转 asyncpg |
-| `MILVUS_URI` | 空 | Milvus 地址；留空则不启用 |
-| `MILVUS_TOKEN` | 空 | Milvus 认证 token（可选） |
+| `OIDC_ISSUER` | 空 | `http://127.0.0.1:8080/realms/shopmind` |
+| `OIDC_CLIENT_ID` / `OIDC_CLIENT_SECRET` | 空 | `shopmind` / 客户端密钥 |
+| `OIDC_REDIRECT_URI` | 空 | 必须与 IdP 登记一致 |
+| `FRONTEND_URL` | `http://localhost:3000` | 登录成功跳转 |
+| `DATABASE_URL` | 空 | PostgreSQL，支持同步写法自动转 asyncpg |
+| `REDIS_URL` | 空 | Redis；留空时限流放行 |
+| `RATE_LIMIT_REQUESTS` / `RATE_LIMIT_WINDOW_SECONDS` | `30` / `60` | 滑动窗口 |
+| `MILVUS_URI` | 空 | Milvus 地址 |
+| `MILVUS_TOKEN` | 空 | Milvus 认证 token |
 | `MILVUS_COLLECTION` | `knowledge` | 默认集合名 |
-| `REDIS_URL` | 空 | Redis；留空则限流放行 |
-| `RATE_LIMIT_REQUESTS` | `30` | 窗口内允许的请求数 |
-| `RATE_LIMIT_WINDOW_SECONDS` | `60` | 限流窗口（秒） |
-| `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` | 空 | Langfuse 凭据，必须成对配置 |
-| `LANGFUSE_HOST` | `https://cloud.langfuse.com` | Langfuse Cloud 或自托管地址 |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | 空 | OTLP HTTP |
+| `SENTRY_DSN` | 空 | Sentry |
+| `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` | 空 | Langfuse |
+| `LANGFUSE_HOST` | `https://cloud.langfuse.com` | Langfuse 地址 |
 
-## 认证（OIDC）
+## API
 
-- 使用 Authorization Code + PKCE（Authlib），`state`/`nonce` 存在签名会话 Cookie 中。
-- `/auth/login` 跳转 IdP；`/auth/callback` 校验 token、把 `sub/name/email` 写入会话。
-- 用户按 OIDC `sub` 幂等写入 `app_users` 表（配置了数据库时）。
-- 启用 OIDC 后默认 `AUTH_REQUIRED=true`；未登录访问 `/chat` 返回 `401`。
-- 生产环境必须设置随机 `SESSION_SECRET`，并将 `COOKIE_SECURE=true`（HTTPS）。
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/health` | 存活探针 |
+| GET | `/health/ready` | 就绪探针：Postgres / Redis / Milvus |
+| GET | `/metrics` | Prometheus 指标 |
+| GET | `/auth/login` | 跳转 OIDC Provider |
+| GET | `/auth/callback` | 授权码回调 |
+| POST | `/auth/logout` | 清除会话 |
+| GET | `/auth/me` | 当前用户（含 `role` / `customer_id`） |
+| POST | `/chat` | `{message, session_id?}` → 多 Agent 结果 |
 
-## 数据库与迁移
+`/chat` 响应示例：
 
-```bash
-uv run alembic upgrade head                    # 应用迁移
-uv run alembic revision --autogenerate -m "add xxx"  # 修改模型后生成迁移
-uv run alembic downgrade -1                    # 回滚一步
+```json
+{
+  "answer": "【售后处理】...\n\n【售前推荐】...",
+  "session_id": "web-demo",
+  "agent": "supervisor",
+  "intent": "mixed",
+  "handoff": ["service", "shopping"],
+  "citations": [
+    {"source": "policy", "ref": "POL-002", "title": "化妆品拆封与过敏"}
+  ],
+  "findings": [
+    {"type": "product", "title": "修护面霜 50g", "data": {}}
+  ],
+  "pending_action": {
+    "action": "create_after_sale_ticket",
+    "payload": {"order_id": "O1001", "reason": "..."},
+    "requires_approval": true
+  },
+  "requires_approval": true
+}
 ```
 
-- `DATABASE_URL` 支持 `postgresql://` 或 `postgresql+asyncpg://`。
-- 未配置数据库时服务照常启动，OIDC 登录仍可用，只是不落库。
+响应头包含 `X-Request-ID`、`X-RateLimit-Limit`、`X-RateLimit-Remaining`；超限返回 `429` + `Retry-After`。
 
-## 向量库（Milvus）
+## 数据模型
 
-- 客户端：[core/milvus.py](src/agent_portfolio/core/milvus.py)，未配置 `MILVUS_URI` 时自动禁用。
-- 读写封装：[services/vector_store.py](src/agent_portfolio/services/vector_store.py)
-  提供 `ensure_collection / upsert / search / delete`，只接收已生成的向量，不绑定 Embedding 实现。
-- 本地启动（如果尚未运行 Milvus）：
+| 表 | 用途 | 管理方式 |
+|---|---|---|
+| `app_users` | OIDC 用户、角色、客户映射 | Alembic |
+| `users` | 旧版演示客户（u001/u002/a001） | 演示数据集 |
+| `products` | 30 个 SKU、价格、库存、适用肤质 | 演示数据集 |
+| `orders` / `order_items` | 订单与明细 | 演示数据集 |
+| `shipments` | 物流记录 | 演示数据集 |
+| `tickets` | 售后工单与状态 | 演示数据集 |
+
+迁移：
 
 ```bash
-docker compose -f docker-compose.milvus.yml up -d
+uv run alembic upgrade head
+uv run alembic revision --autogenerate -m "add xxx"
+uv run alembic current
 ```
 
-- `GET /health/ready` 会检查 Milvus 是否可用；未配置时标记为 `disabled`。
-- 当前仓库里已有的旧集合不会被修改；新集合名由 `MILVUS_COLLECTION` 指定。
+## Agent 设计细节
 
-## 限流
+### Supervisor
 
-- 每个用户（匿名用户按 IP）在 `/chat` 上使用 Redis **滑动窗口**限流。
-- 清理、计数、写入由单个 Lua 脚本原子完成（`services/rate_limit.py`）。
-- 超限返回 `429` + `Retry-After`，成功响应带 `X-RateLimit-*` 头。
-- 未配置 `REDIS_URL` 时自动放行（fail-open），避免限流组件故障拖垮主流程。
+- 规则优先：关键词 + 权限 + 风险
+- 规则返回 `unknown` 且配置了模型密钥时，调用 LLM 分类器兜底
+- 支持一次请求多个意图（售前 + 售后）
+- 子 Agent 异常被捕获，只降级对应分支
+- 最终结果统一由 Supervisor 返回，`handoff` 记录参与的子 Agent
+
+### Shopping Agent
+
+- 解析预算、肤质、品类、关键词
+- 结构化过滤（价格、库存、类目、适用肤质）
+- 关键词匹配与排序
+- 价格/库存只来自数据层，不交给模型编造
+- Milvus 混合召回为下一步：`MilvusVectorStore` 已就绪，等待 Embedding 接入
+
+### Service Agent
+
+- `customer_id` 只从 OIDC session 注入，忽略模型/请求体传入
+- 订单查询强制校验归属，越权返回「找不到」
+- 售后政策返回 citations
+- 退款/投诉返回 `pending_action`，提交前需要确认/审批
+- 已有工单时提示状态，避免重复提交
+
+### Analyst Agent
+
+- 只对 `role = analyst` 开放
+- 使用受限指标集，不允许自由 text2sql
+- 指标口径通过 citation 返回
+- 查询只读、按时间窗口聚合
+- 后续可扩展：指标注册表 YAML、SQL AST 校验、行数/超时限制
+
+## 安全与治理
+
+- **RBAC**：Keycloak claims → `role` / `customer_id`；消费者与分析师数据隔离
+- **身份**：`user_id` 只来自签名 session，不从请求体读取
+- **动作安全**：退款/补偿以 `pending_action` 返回，审批后才执行
+- **数据安全**：分析端不返回 PII；日志与 Langfuse 不记录敏感字段
+- **问数安全**：固定指标集 + 只读查询，避免提示词注入生成任意 SQL
+- **限流**：Redis Lua 滑动窗口，按用户/IP
+- **密钥**：`.env` 不入库，K8s 使用 Secret
 
 ## 可观测性
 
-| 能力 | 实现 | 入口 |
-|---|---|---|
-| 日志 | `structlog` JSON，自动带 `request_id` / `trace_id` | stdout |
-| 指标 | `prometheus-fastapi-instrumentator` | `GET /metrics` |
-| 链路 | OpenTelemetry（FastAPI + httpx） | `OTEL_EXPORTER_OTLP_ENDPOINT` |
-| 异常 | Sentry | `SENTRY_DSN` |
-| LLM 观测 | Langfuse（LangChain callback） | `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` |
+| 能力 | 实现 |
+|---|---|
+| 日志 | structlog JSON，自动带 `request_id` / `trace_id` |
+| 指标 | Prometheus `/metrics` |
+| 链路 | OpenTelemetry（FastAPI + httpx） |
+| 异常 | Sentry |
+| LLM 观测 | Langfuse（`langfuse_user_id` / `langfuse_session_id`） |
+| 就绪检查 | `/health/ready` 检查 Postgres / Redis / Milvus |
 
-本地体验：
+本地观测栈：
 
 ```bash
 docker compose -f docker-compose.observability.yml up -d
-
 OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 \
 OTEL_TRACES_SAMPLE_RATIO=1.0 \
-uv run agent-portfolio serve --reload
+uv run shopmind serve --reload
 ```
 
-Grafana：<http://localhost:3000>（admin/admin）。未配置 OTLP / Sentry 时对应能力自动关闭；
-本地调试建议把采样率设为 `1.0`，否则默认 10% 采样可能看不到链路。
+Grafana：<http://localhost:3000>（admin/admin）。
 
-### Langfuse
+## 评测
 
-- 配置 public/secret 后，`ChatService` 会把 `langfuse_user_id` / `langfuse_session_id`
-  写入图调用 metadata，并挂上 LangChain callback。
-- 进程退出时自动 `flush()`，避免丢失最后一批 trace。
-- Langfuse 与 OTel 分工：OTel 看服务/HTTP/DB 链路，Langfuse 看模型、提示词、token 与评测。
+```bash
+uv run python evals/run_eval.py
+```
 
-## 继续开发
+当前 golden set 覆盖：
 
-- **加工具**：在 [`agent/tools/`](src/agent_portfolio/agent/tools/__init__.py) 用 `@tool` 定义，
-  到 [`agent/graphs/chat.py`](src/agent_portfolio/agent/graphs/chat.py) 接 `ToolNode` 与条件边。
-- **加节点**：在 `agent/nodes/` 写函数，在 `graphs/` 里 `add_node` + `add_edge`。
-- **换持久化记忆**：改 [`core/checkpointer.py`](src/agent_portfolio/core/checkpointer.py)。
-- **加接口**：`api/routers/` + `services/` + `schemas/`，在 `routers/__init__.py` 的 `api_router` 里 include。
-- **加数据表**：`db/models.py` → `alembic revision --autogenerate` → `repositories/`。
-- **业务模块**：`mcp/`、`prompts/`、`rag/`、`skills/` 的旧实现见提交 `02fd33e`，可按当前分层恢复；
-  旧的会话型 auth 已被 OIDC 取代，历史实现仅用于对照。仓库根 `.mcp.json` 仍保留给 IDE 使用。
+- 售前推荐与预算过滤
+- 订单物流（含订单号）
+- 混合意图与待审批动作
+- 退款率 / GMV / 品类分析
+- 消费者越权访问经营分析
+- 兜底意图
+
+评测维度：
+
+- 路由准确率（intent）
+- handoff 是否包含预期子 Agent
+- 关键内容是否出现
+- 是否需要审批
+- 后续扩展：工具调用轨迹、引用准确率、SQL 正确率、p95 延迟、单轮成本
+
+CI 已把离线评测作为门禁；修改路由或提示词后必须保持 10/10。
 
 ## 测试
 
 ```bash
 uv run pytest
-uv run pytest --cov=agent_portfolio --cov-report=term-missing
+uv run pytest --cov=shopmind --cov-report=term-missing
 ```
 
-`tests/conftest.py` 默认关闭数据库、Redis、OIDC、Sentry、OTel、Langfuse，
-所以测试不需要任何外部服务；需要时在单个测试里用 `monkeypatch` 打开。
-
-## 前端
-
-```bash
-cd frontend
-npm install
-npm run dev
-```
-
-打开 <http://localhost:3000>。`next.config.ts` 把 `/api/*` 代理到后端，
-地址由 `BACKEND_URL` 控制（默认 `http://127.0.0.1:8001`，请与后端 `PORT` 保持一致）。
-
-## CI/CD
-
-| 工作流 | 触发 | 做什么 |
-|---|---|---|
-| [backend-ci.yml](.github/workflows/backend-ci.yml) | 后端相关文件变更 | PR：`ruff` + `mypy` + `pytest`（覆盖率 ≥ 80%）+ Alembic 离线 SQL 校验；main 推送：Trivy 扫描后推送镜像 |
-| [frontend-ci.yml](.github/workflows/frontend-ci.yml) | `frontend/**` 变更 | PR：`npm ci` + `lint` + `build`；main 推送：部署到 Vercel |
-
-需要的仓库配置：
-
-- **GHCR 推送**：使用内置 `GITHUB_TOKEN`，无需额外 Secret。
-- **Vercel 部署**：配置 `VERCEL_TOKEN`、`VERCEL_ORG_ID`、`VERCEL_PROJECT_ID`；未配置时跳过部署。
+- 29 个测试，覆盖率 85%
+- `tests/conftest.py` 默认关闭数据库、Redis、Milvus、OIDC、Sentry、OTel、Langfuse 和模型密钥
+- SQL 仓储用 SQLite 覆盖真实查询路径
+- 限流用 fakeredis + Lua 覆盖
+- OIDC 用 Mock token 覆盖
 
 ## 部署
 
 ```bash
-docker build -t agent-portfolio:latest .
-docker run --rm -p 8000:8000 --env-file .env agent-portfolio:latest
+docker build -t shopmind:latest .
+docker run --rm -p 8000:8000 --env-file .env shopmind:latest
 ```
 
-镜像以非 root（UID 10001）运行，带 `HEALTHCHECK` 与 30s 优雅停机。
-Kubernetes 示例见 [k8s/README.md](k8s/README.md)：包含 probes、resources、只读根文件系统、
-`securityContext`、`preStop` 与 Alembic 迁移 Job。上线前先执行迁移，再滚动更新应用。
+Kubernetes：
+
+```bash
+kubectl apply -f k8s/migrate-job.yaml
+kubectl wait --for=condition=complete job/shopmind-migrate --timeout=120s
+kubectl apply -f k8s/deployment.yaml -f k8s/service.yaml
+```
+
+- 镜像非 root（UID 10001）、只读根文件系统、优雅停机
+- readiness 使用 `/health/ready`
+- 迁移 Job 在滚动更新前执行
+- CI：ruff、mypy、pytest（覆盖率 ≥ 80%）、离线评测、Alembic 离线 SQL、Trivy 扫描后推送镜像
+
+## 路线图
+
+- [ ] 审批执行接口：`/approvals` + 审批落库 + 幂等执行
+- [ ] Seller/Service 动作真正落库（建工单、转人工）
+- [ ] Milvus Embedding 接入：商品/政策混合召回
+- [ ] LLM 工具调用：子 Agent 用 function calling 自主选工具
+- [ ] SSE 流式输出与前端图表渲染
+- [ ] Postgres checkpointer 替换 InMemorySaver
+- [ ] 指标注册表 YAML + SQL AST 校验 + 行数/超时限制
+- [ ] 评测扩展：工具轨迹、引用准确率、成本/延迟
+- [ ] GitOps / Canary / 压测
+
+## 面试怎么讲
+
+1. **为什么订单查询不能走 RAG**：订单号、库存、退款状态是精确匹配，向量检索会给出「相似但错误」的结果；ShopMind 用参数化查询 + 归属校验。
+2. **为什么用多 Agent**：三类任务的工具、权限、风险、评测口径不同；Supervisor 负责路由、合并与降级，避免一个超大 Agent 的上下文污染。
+3. **问数 Agent 如何可信**：固定指标集 + 口径引用 + 只读查询 + 离线评测；不让模型自由生成 SQL。
+4. **动作安全**：退款/投诉先返回 `pending_action`，审批后执行；幂等键与审计日志是下一步。
+
+可量化指标建议：路由准确率、handoff 准确率、引用准确率、任务成功率、p95 延迟、单轮 token 成本、人工转接率。
 
 ## 文档
 
 - [docs/roadmap.md](docs/roadmap.md)：3 周实施计划与目标架构
 - [docs/requirements.md](docs/requirements.md)：业务需求与评测种子
+- [evals/golden_set.jsonl](evals/golden_set.jsonl)：离线评测样本
+
+## 说明
+
+本项目用于面试演示与架构练习，不包含真实支付、真实物流、真实退款能力。
+生产使用前需补齐审批执行、数据合规、密钥管理、容量与安全评审。

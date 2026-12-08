@@ -1,0 +1,75 @@
+"""多 Agent 内部契约：请求、结果、引用与待审批动作。"""
+
+from enum import StrEnum
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+
+class Scope(StrEnum):
+    CONSUMER = "consumer"
+    ANALYST = "analyst"
+
+
+class Intent(StrEnum):
+    PRE_SALES = "pre_sales"
+    AFTER_SALES = "after_sales"
+    ANALYTICS = "analytics"
+    MIXED = "mixed"
+    UNKNOWN = "unknown"
+
+
+class AgentName(StrEnum):
+    SUPERVISOR = "supervisor"
+    SHOPPING = "shopping"
+    SERVICE = "service"
+    ANALYST = "analyst"
+
+
+class Citation(BaseModel):
+    """答案依据：商品、订单、政策或指标口径。"""
+
+    source: str
+    ref: str | None = None
+    title: str | None = None
+    snippet: str | None = None
+
+
+class Finding(BaseModel):
+    """结构化结果，供前端渲染卡片、表格或图表。"""
+
+    type: Literal["product", "order", "policy", "metric", "chart"]
+    title: str
+    data: dict[str, Any] = Field(default_factory=dict)
+
+
+class PendingAction(BaseModel):
+    """需要人工审批或用户确认的动作。"""
+
+    action: str
+    payload: dict[str, Any] = Field(default_factory=dict)
+    requires_approval: bool = True
+
+
+class AgentRequest(BaseModel):
+    message: str
+    user_id: str
+    customer_id: str | None = None
+    role: str = "customer"
+    scope: Scope = Scope.CONSUMER
+    session_id: str = "default"
+
+
+class AgentResult(BaseModel):
+    agent: AgentName
+    intent: Intent
+    answer: str
+    findings: list[Finding] = Field(default_factory=list)
+    citations: list[Citation] = Field(default_factory=list)
+    pending_action: PendingAction | None = None
+    confidence: float = 0.0
+    handoff: list[AgentName] = Field(default_factory=list)
+
+    @property
+    def requires_approval(self) -> bool:
+        return self.pending_action is not None and self.pending_action.requires_approval

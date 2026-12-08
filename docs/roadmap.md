@@ -1,5 +1,8 @@
 # 电商智能客服 Agent · 3 周冲刺路线图
 
+> 注：当前实现已演进为 **ShopMind 多 Agent 架构**（Supervisor + 售前/售后/问数子图），
+> 细节以 [README](../README.md) 为准；本文件保留最初的三周冲刺计划。
+
 > 目标：做一个**面试可讲、指标可证**的电商客服 Agent。
 > 侧重：Agent 应用工程（架构 / 工具 / 工程化），而非模型训练。
 > 投入：约 60 小时（每周 20h）。
@@ -66,14 +69,14 @@
 > 目标架构见 §1；下面✅表示已落地，⏳表示按 Week 1-3 计划补回。
 
 ```
-agent-portfolio/
+shopmind/
 ├── .github/workflows/
 │   ├── backend-ci.yml          ← ✅ 后端测试 + Docker 构建推送
 │   └── frontend-ci.yml         ← ✅ 前端 lint/build + Vercel 部署
 ├── frontend/                   ← ✅ Next.js 聊天页（/api/* 代理到后端）
-├── src/agent_portfolio/
+├── src/shopmind/
 │   ├── main.py                 ← ✅ create_app()：组装路由与异常处理
-│   ├── cli.py                  ← ✅ uv run agent-portfolio serve
+│   ├── cli.py                  ← ✅ uv run shopmind serve
 │   ├── api/
 │   │   ├── deps.py             ← ✅ 用户 / DB / 限流 / 服务依赖
 │   │   ├── errors.py           ← ✅ 异常 → HTTP 状态码
@@ -147,7 +150,7 @@ agent-portfolio/
 | 天 | 任务 | 产出 |
 |---|---|---|
 | D1（3h） | ✅ **已完成**：20 条真实问法 + 5 类意图 + 边界清单 | `docs/requirements.md` |
-| D2（4h） | ✅ **曾完成，现以 `app_users` 表 + Alembic 重新落地**：6 张业务表 + 确定性造数（3 用户 / 30 SKU / 20 订单 / 40 订单项 / 17 物流 / 3 工单），可重复执行 | `agent-portfolio seed`；`db/{schema,connection,seed}.py` |
+| D2（4h） | ✅ **曾完成，现以 `app_users` 表 + Alembic 重新落地**：6 张业务表 + 确定性造数（3 用户 / 30 SKU / 20 订单 / 40 订单项 / 17 物流 / 3 工单），可重复执行 | `shopmind seed`；`db/{schema,connection,seed}.py` |
 | D3（3h） | Milvus 多集合：`products_text`、`policies`；政策按**条**切块，metadata 带 `doc_id / effective_from / category` | `ingest_products()` / `ingest_policies()` 跑通 |
 | D4（4h） | 工具 1~3：`search_products`（结构化过滤 + 向量召回）、`get_orders`、`get_refund_status` | 工具层 + pydantic 参数校验 |
 | D5（3h） | 工具 4~5：`ask_policy`（返回 citations）、`create_after_sale_ticket`（幂等键） | 全部 5 个工具可用 |

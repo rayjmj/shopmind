@@ -1,9 +1,9 @@
 {
-  "realm": "agent-portfolio",
+  "realm": "shopmind",
   "enabled": true,
   "clients": [
     {
-      "clientId": "agent-portfolio",
+      "clientId": "shopmind",
       "enabled": true,
       "protocol": "openid-connect",
       "publicClient": false,
@@ -12,8 +12,8 @@
       "directAccessGrantsEnabled": false,
       "redirectUris": [
         "http://127.0.0.1:8000/auth/callback",
-        "http://localhost:3000/api/auth/callback",
-        "http://127.0.0.1:8001/auth/callback"
+        "http://127.0.0.1:8001/auth/callback",
+        "http://localhost:3000/api/auth/callback"
       ],
       "webOrigins": [
         "http://localhost:3000",
@@ -21,17 +21,55 @@
       ],
       "attributes": {
         "pkce.code.challenge.method": "S256"
-      }
+      },
+      "protocolMappers": [
+        {
+          "name": "customer_id",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "consentRequired": false,
+          "config": {
+            "user.attribute": "customer_id",
+            "claim.name": "customer_id",
+            "jsonType.label": "String",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true"
+          }
+        },
+        {
+          "name": "role",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "consentRequired": false,
+          "config": {
+            "user.attribute": "role",
+            "claim.name": "role",
+            "jsonType.label": "String",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true"
+          }
+        }
+      ]
     }
   ],
   "users": [
     {
       "username": "demo",
       "enabled": true,
-      "email": "demo@example.com",
+      "email": "zhangsan@example.com",
       "emailVerified": true,
       "firstName": "Demo",
-      "lastName": "User",
+      "lastName": "Customer",
+      "attributes": {
+        "customer_id": [
+          "u001"
+        ],
+        "role": [
+          "customer"
+        ]
+      },
       "credentials": [
         {
           "type": "password",
@@ -39,6 +77,30 @@
           "temporary": false
         }
       ]
+    },
+    {
+      "username": "analyst",
+      "enabled": true,
+      "email": "analyst@example.com",
+      "emailVerified": true,
+      "firstName": "Demo",
+      "lastName": "Analyst",
+      "attributes": {
+        "customer_id": [
+          "a001"
+        ],
+        "role": [
+          "analyst"
+        ]
+      },
+      "credentials": [
+        {
+          "type": "password",
+          "value": "analyst",
+          "temporary": false
+        }
+      ]
     }
-  ]
+  ],
+  "sslRequired": "none"
 }

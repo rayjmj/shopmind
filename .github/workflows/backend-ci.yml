@@ -52,13 +52,16 @@ jobs:
       - name: Run tests
         run: >-
           uv run pytest -q
-          --cov=agent_portfolio
+          --cov=shopmind
           --cov-report=term-missing
           --cov-fail-under=80
 
+      - name: Run offline agent evaluation
+        run: uv run python evals/run_eval.py
+
       - name: Validate migrations (offline SQL)
         env:
-          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/agent_portfolio
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/shopmind
         run: uv run alembic upgrade head --sql > /dev/null
 
   docker:
@@ -100,7 +103,7 @@ jobs:
           context: .
           load: true
           push: false
-          tags: agent-portfolio:ci
+          tags: shopmind:ci
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
@@ -108,7 +111,7 @@ jobs:
       - name: Scan image for vulnerabilities
         uses: aquasecurity/trivy-action@0.28.0
         with:
-          image-ref: agent-portfolio:ci
+          image-ref: shopmind:ci
           severity: CRITICAL
           exit-code: "1"
           ignore-unfixed: true
@@ -119,6 +122,6 @@ jobs:
         run: |
           while IFS= read -r tag; do
             [ -z "$tag" ] && continue
-            docker tag agent-portfolio:ci "$tag"
+            docker tag shopmind:ci "$tag"
             docker push "$tag"
           done <<< "$IMAGE_TAGS"

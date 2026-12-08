@@ -4,7 +4,7 @@ import asyncio
 
 from fakeredis.aioredis import FakeRedis
 
-from agent_portfolio.services.rate_limit import RateLimiter
+from shopmind.services.rate_limit import RateLimiter
 
 
 def test_sliding_window_blocks_after_limit():

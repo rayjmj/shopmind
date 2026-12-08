@@ -10,7 +10,7 @@ docker build -t ghcr.io/<owner>/<repo>:latest .
 docker push ghcr.io/<owner>/<repo>:latest
 
 # 2. 创建密钥（键名与 .env 一致）
-kubectl create secret generic agent-portfolio-secrets \
+kubectl create secret generic shopmind-secrets \
   --from-literal=OPENAI_API_KEY=sk-xxx \
   --from-literal=OPENAI_BASE_URL=https://api.deepseek.com/v1 \
   --from-literal=CHAT_MODEL=deepseek-chat \
@@ -19,8 +19,8 @@ kubectl create secret generic agent-portfolio-secrets \
   --from-literal=REDIS_URL=redis://redis:6379/0 \
   --from-literal=MILVUS_URI=http://milvus:19530 \
   --from-literal=MILVUS_COLLECTION=knowledge \
-  --from-literal=OIDC_ISSUER=https://idp.example.com/realms/agent-portfolio \
-  --from-literal=OIDC_CLIENT_ID=agent-portfolio \
+  --from-literal=OIDC_ISSUER=https://idp.example.com/realms/shopmind \
+  --from-literal=OIDC_CLIENT_ID=shopmind \
   --from-literal=OIDC_CLIENT_SECRET=xxx \
   --from-literal=OIDC_REDIRECT_URI=https://api.example.com/auth/callback \
   --from-literal=SENTRY_DSN= \
@@ -30,13 +30,13 @@ kubectl create secret generic agent-portfolio-secrets \
 
 # 3. 先跑迁移，再部署应用
 kubectl apply -f k8s/migrate-job.yaml
-kubectl wait --for=condition=complete job/agent-portfolio-migrate --timeout=120s
+kubectl wait --for=condition=complete job/shopmind-migrate --timeout=120s
 kubectl apply -f k8s/deployment.yaml -f k8s/service.yaml
 ```
 
 说明：
 
-- `deployment.yaml` 与 `migrate-job.yaml` 里的 `image` 默认是 `ghcr.io/owner/agent-portfolio:latest`，记得改成实际地址。
+- `deployment.yaml` 与 `migrate-job.yaml` 里的 `image` 默认是 `ghcr.io/owner/shopmind:latest`，记得改成实际地址。
 - 如果 GHCR 包是私有的，需要创建 `imagePullSecrets` 并在 Pod 中引用。
 - `COOKIE_SECURE=true` 要求外部通过 HTTPS 访问；OIDC 的 redirect URI 必须与 Ingress 域名一致。
 - 每次发布前执行 `migrate-job.yaml`；Job 成功后才会滚动更新应用。

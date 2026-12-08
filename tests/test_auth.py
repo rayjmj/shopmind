@@ -5,11 +5,11 @@ from fastapi.responses import RedirectResponse
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
-from agent_portfolio.core.config import settings
-from agent_portfolio.core.exceptions import AuthenticationError
-from agent_portfolio.core.oidc import oidc
-from agent_portfolio.main import app
-from agent_portfolio.services.auth import user_from_claims
+from shopmind.core.config import settings
+from shopmind.core.exceptions import AuthenticationError
+from shopmind.core.oidc import oidc
+from shopmind.main import app
+from shopmind.services.auth import user_from_claims
 
 
 def test_login_without_oidc_returns_503():
@@ -37,7 +37,7 @@ def test_auth_required_blocks_chat(monkeypatch):
 
 def test_callback_sets_session_and_logout_clears_it(monkeypatch):
     monkeypatch.setattr(settings, "oidc_issuer", "https://idp.example")
-    monkeypatch.setattr(settings, "oidc_client_id", "agent-portfolio")
+    monkeypatch.setattr(settings, "oidc_client_id", "shopmind")
     monkeypatch.setattr(settings, "oidc_client_secret", SecretStr("secret"))
 
     async def fake_access_token(_request):
@@ -65,7 +65,7 @@ def test_callback_sets_session_and_logout_clears_it(monkeypatch):
 
 def test_login_redirects_when_oidc_enabled(monkeypatch):
     monkeypatch.setattr(settings, "oidc_issuer", "https://idp.example")
-    monkeypatch.setattr(settings, "oidc_client_id", "agent-portfolio")
+    monkeypatch.setattr(settings, "oidc_client_id", "shopmind")
     monkeypatch.setattr(settings, "oidc_client_secret", SecretStr("secret"))
 
     async def fake_redirect(_request):
@@ -83,3 +83,25 @@ def test_login_redirects_when_oidc_enabled(monkeypatch):
 def test_user_from_claims_requires_sub():
     with pytest.raises(AuthenticationError):
         user_from_claims({"name": "没有 sub"})
+
+
+def test_user_from_claims_reads_role_and_customer_mapping():
+    user = user_from_claims(
+        {
+            "sub": "oidc-1",
+            "name": "分析员",
+            "role": "analyst",
+            "customer_id": "a001",
+        }
+    )
+
+    assert user.role == "analyst"
+    assert user.customer_id == "a001"
+
+
+def test_user_from_claims_falls_back_to_realm_roles():
+    user = user_from_claims(
+        {"sub": "oidc-2", "realm_access": {"roles": ["analyst"]}}
+    )
+
+    assert user.role == "analyst"
