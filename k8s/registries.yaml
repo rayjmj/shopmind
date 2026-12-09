@@ -1,0 +1,35 @@
+# k3s 镜像加速配置
+#
+# 用法：放到节点的 /etc/rancher/k3s/registries.yaml，然后重启 k3s：
+#   sudo cp k8s/registries.yaml /etc/rancher/k3s/registries.yaml
+#   sudo systemctl restart k3s
+#
+# k3s 启动时会把它转换成
+#   /var/lib/rancher/k3s/agent/etc/containerd/certs.d/docker.io/hosts.toml
+# 不需要手工改 containerd 的 config.toml（那是 k3s 生成的，会被覆盖）。
+#
+# containerd 按 endpoint 顺序尝试，全部失败后回落到 registry-1.docker.io。
+#
+# 本机实测（2026-12，同一层 28.8MB blob，10s 上限）：
+#   registry-1.docker.io    ~78 KB/s   ← 直连，287MB 镜像要 40 分钟
+#   docker.m.daocloud.io    ~4.3 MB/s
+#   hub.rat.dev             ~5.7 MB/s
+#   docker.1ms.run          ~4.0 MB/s
+#   docker.xuanyuan.me      403（不可用）
+#
+# 换源后同一镜像约 1 分钟拉完。第三方镜像站没有可用性承诺，
+# 保留多个 endpoint 互为备份，必要时可换成企业自建 registry（ACR/TCR/Harbor）。
+
+mirrors:
+  docker.io:
+    endpoint:
+      - "https://docker.m.daocloud.io"
+      - "https://hub.rat.dev"
+      - "https://docker.1ms.run"
+
+# 私有仓库凭据写在这里（可选）：
+# configs:
+#   "registry.example.com":
+#     auth:
+#       username: user
+#       password: token

@@ -95,6 +95,33 @@ kubectl -n shopmind rollout status deploy/shopmind-api --timeout=180s
 
 回滚就是再 `apply` 一次旧 tag。
 
+### 5. 镜像拉取太慢？配镜像加速
+
+直连 Docker Hub 实测约 **78 KB/s**，287MB 的镜像要 40 分钟。配置镜像站后约 **1 分钟**。
+
+```bash
+# 节点上执行（k3s 单节点就是这台机器 / k3s 容器内）
+sudo cp k8s/registries.yaml /etc/rancher/k3s/registries.yaml
+sudo systemctl restart k3s      # 容器化 k3s: docker restart k3s
+```
+
+生效验证：
+
+```bash
+cat /var/lib/rancher/k3s/agent/etc/containerd/certs.d/docker.io/hosts.toml
+```
+
+能看到 `[host."https://docker.m.daocloud.io/v2"]` 等条目就说明生效了。
+
+备选方案（不改集群配置，只解决当前这一次）：
+
+```bash
+docker pull raycheung991/shopmind:<tag>
+docker save raycheung991/shopmind:<tag> | docker exec -i k3s ctr -n k8s.io images import -
+```
+
+`imagePullPolicy: IfNotPresent` 会直接命中本地缓存。
+
 说明：
 
 - 镜像地址默认 `docker.io/raycheung991/shopmind:latest`，用户名不同的话两处一起改。
