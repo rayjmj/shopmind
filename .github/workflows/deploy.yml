@@ -1,0 +1,79 @@
+name: Deploy to k3s
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "migrations/**"
+      - "alembic.ini"
+      - "pyproject.toml"
+      - "uv.lock"
+      - "Dockerfile"
+      - ".dockerignore"
+      - "k8s/**"
+      - ".github/workflows/deploy.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-k3s
+  cancel-in-progress: false
+
+env:
+  IMAGE: shopmind
+  NAMESPACE: shopmind
+
+jobs:
+  deploy:
+    name: Build & deploy to local k3s
+    # 自托管 runner（这台 Mac）：直接构建镜像并用 ctr 导入 k3s 的 containerd，不经过 registry
+    runs-on: [self-hosted, k3s]
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build image
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_SHA:0:7}"
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          docker build -t "$IMAGE:$TAG" .
+          docker image inspect "$IMAGE:$TAG" --format '镜像 {{.Id}} ({{.Architecture}}, {{.Size}} bytes)'
+
+      - name: Import image into k3s containerd
+        run: |
+          set -euo pipefail
+          docker save "$IMAGE:$TAG" | docker exec -i k3s ctr -n k8s.io images import -
+          docker exec k3s ctr -n k8s.io images ls | grep "$IMAGE" || true
+
+      - name: Preflight (namespace / secret)
+        run: |
+          set -euo pipefail
+          kubectl apply -f k8s/namespace.yaml
+          if ! kubectl -n "$NAMESPACE" get secret shopmind-secrets >/dev/null 2>&1; then
+            echo "::error::缺少 Secret shopmind-secrets。先创建：kubectl -n $NAMESPACE create secret generic shopmind-secrets --from-env-file=.env"
+            exit 1
+          fi
+
+      - name: Run DB migrations
+        run: |
+          set -euo pipefail
+          kubectl -n "$NAMESPACE" delete job shopmind-migrate --ignore-not-found
+          sed "s|image: shopmind:latest|image: shopmind:$TAG|" k8s/migrate-job.yaml \
+            | kubectl -n "$NAMESPACE" apply -f -
+          kubectl -n "$NAMESPACE" wait --for=condition=complete job/shopmind-migrate --timeout=180s
+
+      - name: Deploy
+        run: |
+          set -euo pipefail
+          sed "s|image: shopmind:latest|image: shopmind:$TAG|" k8s/deployment.yaml \
+            | kubectl -n "$NAMESPACE" apply -f -
+          kubectl -n "$NAMESPACE" apply -f k8s/service.yaml
+          kubectl -n "$NAMESPACE" rollout status deployment/shopmind-api --timeout=180s
+
+      - name: Show pods
+        if: always()
+        run: kubectl -n "$NAMESPACE" get pods -o wide | head -10

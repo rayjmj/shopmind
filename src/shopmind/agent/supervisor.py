@@ -154,7 +154,7 @@ def _unknown_result(request: AgentRequest) -> AgentResult:
         handoff_suggested = False
     else:
         answer = (
-            "抱歉，我暂时没理解你的问题。你可以换个说法，"
+            "抱歉，我暂时没理解你的问题。你可以再具体描述一下，"
             "或者转人工让客服帮你处理。"
         )
         handoff_suggested = True

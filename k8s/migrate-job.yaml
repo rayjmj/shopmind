@@ -24,7 +24,8 @@ spec:
           type: RuntimeDefault
       containers:
         - name: migrate
-          image: ghcr.io/owner/shopmind:latest
+          image: shopmind:latest
+          imagePullPolicy: IfNotPresent
           command: ["alembic", "upgrade", "head"]
           envFrom:
             - secretRef:
