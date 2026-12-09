@@ -3,6 +3,7 @@ apiVersion: batch/v1
 kind: Job
 metadata:
   name: shopmind-migrate
+  namespace: shopmind
   labels:
     app: shopmind-migrate
 spec:
