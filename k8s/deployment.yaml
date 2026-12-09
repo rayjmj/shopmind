@@ -22,6 +22,11 @@ spec:
       labels:
         app: shopmind-api
     spec:
+      # Docker Hub 仓库为私有时启用，并先创建拉取凭据：
+      # kubectl -n shopmind create secret docker-registry dockerhub-pull \
+      #   --docker-server=docker.io --docker-username=<user> --docker-password=<token>
+      # imagePullSecrets:
+      #   - name: dockerhub-pull
       # 给优雅停机留出时间：preStop 5s + uvicorn 30s
       terminationGracePeriodSeconds: 40
       automountServiceAccountToken: false
@@ -34,8 +39,8 @@ spec:
           type: RuntimeDefault
       containers:
         - name: api
-          # CI 在 main 分支推送到 ghcr.io/<owner>/<repo>:latest
-          image: shopmind:latest
+          # CI 在 main 分支推送到 Docker Hub，tag 为 latest 与 sha-<commit>
+          image: docker.io/rayjmj/shopmind:latest
           imagePullPolicy: IfNotPresent
           ports:
             - name: http

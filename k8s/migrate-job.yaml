@@ -15,6 +15,9 @@ spec:
         app: shopmind-migrate
     spec:
       restartPolicy: Never
+      # Docker Hub 仓库为私有时启用（Secret 创建方式见 k8s/README.md）
+      # imagePullSecrets:
+      #   - name: dockerhub-pull
       automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
@@ -25,7 +28,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: migrate
-          image: shopmind:latest
+          image: docker.io/rayjmj/shopmind:latest
           imagePullPolicy: IfNotPresent
           command: ["alembic", "upgrade", "head"]
           envFrom:
