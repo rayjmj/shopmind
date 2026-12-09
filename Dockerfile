@@ -23,6 +23,9 @@ COPY pyproject.toml uv.lock README.md ./
 RUN uv sync --frozen --no-dev --no-install-project
 
 COPY --chown=app:app src ./src
+# 迁移 Job 在容器内执行 `alembic upgrade head`，需要配置文件与 scripts 目录
+COPY --chown=app:app alembic.ini ./
+COPY --chown=app:app migrations ./migrations
 RUN uv sync --frozen --no-dev
 
 ENV PATH="/app/.venv/bin:$PATH"
