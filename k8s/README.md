@@ -34,8 +34,8 @@ docker.io/<DOCKERHUB_USERNAME>/shopmind:sha-<commit>
 ### 2. 修改清单里的镜像地址
 
 `deployment.yaml` 与 `migrate-job.yaml` 中的 `image` 默认写的是
-`docker.io/rayjmj/shopmind:latest`，如果你的 Docker Hub 用户名不是 `rayjmj`，
-记得一起改掉（`sed -i '' 's|rayjmj|<你的用户名>|g' k8s/*.yaml`）。
+`docker.io/raycheung991/shopmind:latest`，如果你的 Docker Hub 用户名不是 `raycheung991`，
+记得一起改掉（`sed -i '' 's|raycheung991|<你的用户名>|g' k8s/*.yaml`）。
 
 私有仓库需要额外创建拉取凭据，并在两个清单里取消 `imagePullSecrets` 的注释：
 
@@ -97,7 +97,7 @@ kubectl -n shopmind rollout status deploy/shopmind-api --timeout=180s
 
 说明：
 
-- 镜像地址默认 `docker.io/rayjmj/shopmind:latest`，用户名不同的话两处一起改。
+- 镜像地址默认 `docker.io/raycheung991/shopmind:latest`，用户名不同的话两处一起改。
 - Docker Hub 仓库为私有的话，需要创建 `dockerhub-pull` 拉取凭据并取消 `imagePullSecrets` 注释。
 - `COOKIE_SECURE=true` 要求外部通过 HTTPS 访问；OIDC 的 redirect URI 必须与 Ingress 域名一致。
 - 每次发布前执行 `migrate-job.yaml`；Job 成功后才会滚动更新应用。

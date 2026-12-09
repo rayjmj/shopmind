@@ -40,7 +40,7 @@ spec:
       containers:
         - name: api
           # CI 在 main 分支推送到 Docker Hub，tag 为 latest 与 sha-<commit>
-          image: docker.io/rayjmj/shopmind:latest
+          image: docker.io/raycheung991/shopmind:latest
           imagePullPolicy: IfNotPresent
           ports:
             - name: http
