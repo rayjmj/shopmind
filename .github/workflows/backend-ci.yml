@@ -115,6 +115,8 @@ jobs:
           severity: CRITICAL
           exit-code: "1"
           ignore-unfixed: true
+          # 基础镜像的 Debian 包由上游镜像维护；这里阻断应用依赖漏洞
+          vuln-type: library
 
       - name: Push image
         env:

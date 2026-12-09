@@ -6,6 +6,11 @@ ENV UV_COMPILE_BYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1
 
+# 基础镜像自带的部分 Debian 包可能落后于安全公告；先升级再装应用依赖
+RUN apt-get -o Acquire::Retries=3 update \
+    && apt-get -o Acquire::Retries=3 upgrade -y \
+    && rm -rf /var/lib/apt/lists/*
+
 # 非 root 运行；UID/GID 与 k8s securityContext 保持一致
 RUN groupadd --gid 10001 app \
     && useradd --uid 10001 --gid app --home-dir /app --no-create-home \
