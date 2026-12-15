@@ -101,31 +101,6 @@ _FAILURE_ANSWERS = {
     Intent.ANALYTICS: "经营分析暂时不可用，请稍后再试。",
 }
 
-_TOOL_HINTS = (
-    "订单",
-    "物流",
-    "到哪",
-    "上周",
-    "昨天",
-    "那个",
-    "这单",
-    "过敏",
-    "退款",
-    "退货",
-    "换货",
-    "投诉",
-)
-
-
-def _should_use_tools(request: AgentRequest) -> bool:
-    """多步/模糊售后请求才走 LLM 工具调用；简单请求保留确定性路径。"""
-    if not request.customer_id:
-        return False
-    message = request.message
-    hits = sum(1 for keyword in _TOOL_HINTS if keyword in message)
-    return hits >= 2 or len(message) >= 24
-
-
 def classify(request: AgentRequest) -> list[Intent]:
     """先规则路由；角色只控制分析权限，不直接决定所有意图。"""
     message = request.message
@@ -376,12 +351,18 @@ def build_supervisor(
                 continue
 
             node, graph = entry
+            # 配置了模型密钥时，售后请求默认由 LLM 自主决定调用哪些工具（ReAct 循环）；
+            # 无密钥 / 未授权 / 工具链失败时回退确定性链路，保证基本可用。
             use_tools = (
                 intent == Intent.AFTER_SALES
                 and settings.agent_tool_calling_enabled
                 and settings.has_llm
                 and bool(request.customer_id)
-                and _should_use_tools(request)
+            )
+            logger.info(
+                "sub_agent_dispatch",
+                intent=intent.value,
+                path="llm_tool_calling" if use_tools else "deterministic",
             )
             try:
                 if use_tools:
@@ -395,6 +376,20 @@ def build_supervisor(
                             node="service_tools",
                             messages=messages,
                         )
+                        # 策略兜底：LLM 完成了查询但漏掉审批动作时，由确定性售后规则补上，
+                        # 保证「涉及退款/退货必须进入待审批」这一业务约束不依赖模型自觉。
+                        if result.pending_action is None:
+                            policy = await ServiceAgent(OrderRepository(session)).handle(
+                                request
+                            )
+                            if policy.pending_action is not None:
+                                logger.info(
+                                    "pending_action_fallback",
+                                    action=policy.pending_action.action,
+                                )
+                                result = policy.model_copy(
+                                    update={"tool_trace": result.tool_trace}
+                                )
                     except AgentNodeError as exc:
                         # 工具调用失败/超时：回退到确定性售后链路
                         logger.warning(
