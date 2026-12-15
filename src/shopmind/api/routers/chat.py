@@ -56,6 +56,9 @@ def _to_response(result: AgentResult, session_id: str) -> ChatResponse:
         tool_trace=result.tool_trace,
         error_code=result.error_code,
         error_message=result.error_message,
+        guardrail_flags=result.guardrail_flags,
+        usage=result.usage,
+        memory_used=result.memory_used,
     )
 
 @router.post("/chat", response_model=ChatResponse)

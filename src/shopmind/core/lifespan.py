@@ -10,6 +10,7 @@ from shopmind.core.database import create_engine, create_session_factory
 from shopmind.core.langfuse import init_langfuse, shutdown_langfuse
 from shopmind.core.milvus import close_milvus_client, create_milvus_client
 from shopmind.core.redis import create_redis
+from shopmind.services.memory import init_memory_store
 
 
 @asynccontextmanager
@@ -21,6 +22,8 @@ async def app_lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     )
     redis = create_redis()
     app.state.redis = redis
+    # 长期记忆：有 Redis 走 Redis Hash，否则进程内兜底
+    init_memory_store(redis)
     milvus = create_milvus_client()
     app.state.milvus = milvus
 
@@ -30,6 +33,7 @@ async def app_lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         try:
             yield
         finally:
+            init_memory_store(None)
             if redis is not None:
                 await redis.aclose()
             if engine is not None:

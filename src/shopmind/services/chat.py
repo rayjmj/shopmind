@@ -26,6 +26,11 @@ from shopmind.schemas import (
     UserInfo,
 )
 from shopmind.services.approvals import ApprovalService
+from shopmind.services.memory import (
+    extract_preference,
+    get_memory_store,
+    is_forget_command,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -243,6 +248,24 @@ class ChatService:
         user: UserInfo,
         context: dict[str, Any] | None,
     ) -> AgentResult:
+        merged_context: dict[str, Any] = dict(context or {})
+        memory_items: list[dict[str, str]] = []
+        if settings.memory_enabled:
+            store = get_memory_store()
+            try:
+                if is_forget_command(message):
+                    await store.clear(user.sub)
+                else:
+                    extracted = extract_preference(message)
+                    if extracted:
+                        await store.remember(user.sub, extracted[0], extracted[1])
+                memory_items = await store.list(user.sub)
+            except Exception:  # noqa: BLE001 - 记忆故障不影响主链路
+                logger.exception("long_term_memory_failed")
+                memory_items = []
+            if memory_items:
+                merged_context["long_term_memory"] = memory_items
+
         request = AgentRequest(
             message=message,
             user_id=user.sub,
@@ -250,7 +273,7 @@ class ChatService:
             role=user.role,
             scope=Scope.ANALYST if user.role == "analyst" else Scope.CONSUMER,
             session_id=session_id,
-            context=context or {},
+            context=merged_context,
         )
         config = self._config(session_id, user)
         state: dict[str, Any] = {
@@ -275,4 +298,13 @@ class ChatService:
                 error_message=str(exc)[:300] or exc.__class__.__name__,
             )
 
+        if memory_items and not result.memory_used:
+            result = result.model_copy(
+                update={
+                    "memory_used": [
+                        f"{item.get('key', '偏好')}: {item.get('value', '')}"
+                        for item in memory_items
+                    ]
+                }
+            )
         return await self._persist_pending(result, user, session_id)

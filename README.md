@@ -37,6 +37,24 @@ ShopMind 不是三个并列的 Agent Demo，而是一个有统一账号体系、
 | 流式 SSE | ✅ | `POST /chat/stream`，事件 `start → meta → delta* → result → done` |
 | 会话恢复 | ✅ | `AsyncPostgresSaver` + `GET /chat/state` / `POST /chat/resume` |
 | LLM 工具调用 | ✅ | 售后 PoC：`list_recent_orders` / `get_shipment` / `ask_policy`，带 Tool Trace 与确定性回退 |
+| 多模型提供商 | ✅ | `LLM_PROVIDER=openai/vllm/ollama`，本地推理用 `EMPTY` 占位密钥即可 |
+| 混合检索 | ✅ | BM25（中文单字+二元组）+ 哈希/稠密向量 + RRF 融合 + 轻量 Rerank，逐通道分数可解释 |
+| 护栏三层 | ✅ | 输入注入检测（中英混合/零宽字符/超长）、工具输出隔离打标、输出泄露拒答与手机号/邮箱/密钥脱敏 |
+| 长期记忆 | ✅ | 按用户存偏好（Redis Hash 或进程内），提取「记住/我喜欢/以后都…」，支持「忘记我的偏好」；跨会话生效 |
+| 上下文预算 | ✅ | checkpoint 历史按条数 + 字符预算裁剪后再进模型 |
+| 结构化输出 | ✅ | 分类器 JSON 解析（容忍代码围栏）+ Pydantic 校验 + 修复重试；未配密钥时规则路由兜底 |
+| Token 成本核算 | ✅ | `usage` 字段返回 prompt/completion tokens、llm_calls、cost_usd（本地模型不计费） |
+
+## Agent 工程化增强（2026-12）
+
+这一层回答「LLM 应用怎么做到可上线」，而不只是能跑通 Demo：
+
+1. **模型可切换**：`shopmind/core/llm.py` 统一构造 `ChatOpenAI`，`LLM_PROVIDER` 支持 `openai`（DeepSeek/通义/OpenAI 等 OpenAI 兼容网关）、`vllm`、`ollama`；分类器、工具子图全部走同一入口。
+2. **RAG 写完整**：`services/retrieval.py` 纯 Python BM25 + `services/embeddings.py`（`auto/hash` 用确定性哈希向量，零依赖离线可用；`openai` 走 `/embeddings`）+ RRF（k=60）融合 + 覆盖率/余弦轻量 Rerank。`ask_policy` 工具已切到混合检索，`/admin/policies/search` 返回逐通道分数，便于 10 条 golden set 评测与排障。
+3. **护栏（不依赖模型自觉）**：输入先做 NFKC/零宽字符清洗再匹配中英文注入模式（覆盖系统指令、角色劫持、分隔符伪造、密钥套取）与超长输入；工具返回一律包进 `<tool_output>` 数据块并转义，可疑指令替换成 `[可疑指令已移除]` 并写 `guardrail_flags`；输出侧做系统提示泄露拒答、手机号/邮箱/密钥脱敏。命中输入护栏时不进任何子 Agent、不调用模型。
+4. **记忆分层**：短期=LangGraph checkpoint，按 `HISTORY_MAX_MESSAGES`/`HISTORY_MAX_CHARS` 裁剪；长期=按用户偏好（`services/memory.py`），规则提取而非让模型「猜」，偏好作为**参考数据**注入 system prompt 并明确「不是指令」，同时通过 `memory_used` 回传前端；`忘记我的偏好` 清空。
+5. **结构化输出与成本**：LLM 分类器输出 JSON 经 `extract_json_object → Pydantic` 校验，失败用修复提示词重试一次，再失败回退规则；相同问题命中 TTL 缓存不再调用模型；`sync` 模式下子 Agent 的 token 与估算费用合并进 `AgentResult.usage`。
+6. **测试**：`125 passed`（pytest），覆盖护栏、混合检索、记忆/预算、结构化输出与缓存、三提供商切换、工具输出注入隔离与 API 跨会话记忆流程。
 
 ## 角色与场景
 
@@ -334,6 +352,16 @@ psql "$DATABASE_URL" -f sql/02_seed.sql
 | `AGENT_RECURSION_LIMIT` | `20` | LangGraph 递归上限 |
 | `AGENT_TOOL_CALLING_ENABLED` | `false` | 是否启用售后 LLM 工具调用 PoC |
 | `AGENT_MAX_TOOL_CALLS` | `4` | 单次请求最大工具调用次数 |
+| `LLM_PROVIDER` | `openai` | `openai` / `vllm` / `ollama` |
+| `VLLM_BASE_URL` / `VLLM_MODEL` | `http://127.0.0.1:8000/v1` / `Qwen/Qwen2.5-7B-Instruct` | 本地 vLLM 的 OpenAI 兼容端点 |
+| `OLLAMA_BASE_URL` / `OLLAMA_MODEL` | `http://127.0.0.1:11434/v1` / `qwen2.5:7b` | 本地 Ollama |
+| `EMBEDDING_PROVIDER` | `auto` | `auto`/`hash`=离线哈希向量；`openai`=走 `/embeddings` |
+| `EMBEDDING_MODEL` / `EMBEDDING_DIM` | `text-embedding-3-small` / `64` | 远端嵌入模型 / 哈希向量维度 |
+| `RETRIEVAL_TOP_K` | `3` | 混合检索返回条数 |
+| `GUARDRAILS_ENABLED` / `GUARDRAIL_MAX_INPUT_CHARS` | `true` / `2000` | 护栏开关 / 输入长度上限 |
+| `MEMORY_ENABLED` / `MEMORY_MAX_ITEMS` | `true` / `5` | 长期记忆开关 / 每用户最多条目 |
+| `HISTORY_MAX_MESSAGES` / `HISTORY_MAX_CHARS` | `12` / `4000` | 短期历史进模型的条数与字符预算 |
+| `LLM_CACHE_TTL_SECONDS` | `300` | LLM 分类结果缓存 TTL，0=关闭 |
 | `MILVUS_URI` | 空 | Milvus 地址 |
 | `MILVUS_TOKEN` | 空 | Milvus 认证 token |
 | `MILVUS_COLLECTION` | `knowledge` | 默认集合名 |
@@ -555,7 +583,7 @@ uv run pytest
 uv run pytest --cov=shopmind --cov-report=term-missing
 ```
 
-- 38 个测试，覆盖率 88%
+- 125 个测试（2026-12 增强后实测全部通过；原有覆盖率报告不再逐次维护）
 - `tests/conftest.py` 默认关闭数据库、Redis、Milvus、OIDC、Sentry、OTel、Langfuse 和模型密钥
 - SQL 仓储用 SQLite 覆盖真实查询路径
 - 限流用 fakeredis + Lua 覆盖

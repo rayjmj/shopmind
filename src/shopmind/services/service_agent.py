@@ -3,7 +3,7 @@
 import re
 
 from shopmind.repositories.orders import OrderRepository
-from shopmind.repositories.policies import search_policies
+from shopmind.repositories.policies import search_policies_hybrid
 from shopmind.schemas import (
     AgentName,
     AgentRequest,
@@ -106,7 +106,7 @@ class ServiceAgent:
             )
 
         if any(keyword in message for keyword in _AFTER_SALES):
-            policies = search_policies(message)
+            policies = await search_policies_hybrid(message)
             existing = await self._repository.get_refund_ticket(
                 order["id"], request.customer_id
             )

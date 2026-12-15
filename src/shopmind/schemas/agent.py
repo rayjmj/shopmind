@@ -93,6 +93,16 @@ class AgentResult(BaseModel):
     error_message: str | None = Field(
         default=None, description="内部错误摘要，面向日志与排障"
     )
+    guardrail_flags: list[str] = Field(
+        default_factory=list, description="护栏动作记录，例如 input_blocked / system_prompt_leak"
+    )
+    usage: dict[str, Any] = Field(
+        default_factory=dict,
+        description="模型用量与成本：prompt/completion token、llm_calls、cost_usd",
+    )
+    memory_used: list[str] = Field(
+        default_factory=list, description="本次回答引用的长期记忆条目（key: value）"
+    )
 
     @property
     def requires_approval(self) -> bool:

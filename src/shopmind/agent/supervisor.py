@@ -1,6 +1,7 @@
 """Supervisor：意图路由、子 Agent 调用与结果合并。"""
 
 import asyncio
+import random
 from typing import Any
 
 import structlog
@@ -25,6 +26,7 @@ from shopmind.repositories.orders import OrderRepository
 from shopmind.schemas import AgentName, AgentRequest, AgentResult, Intent, Scope
 from shopmind.services.analytics_agent import AnalyticsAgent
 from shopmind.services.catalog import CatalogService
+from shopmind.services.guardrails import blocked_result, check_input, check_output
 from shopmind.services.service_agent import ServiceAgent
 
 logger = structlog.get_logger(__name__)
@@ -214,12 +216,52 @@ async def _invoke_subgraph(
             )
             if attempt + 1 >= attempts or not is_retryable(exc):
                 raise last_error from exc
-            await asyncio.sleep(
-                settings.agent_retry_backoff_seconds * (2**attempt)
-            )
+            # 指数退避 + 上限 + full jitter，避免下游抖动时的重试风暴
+            raw_delay = settings.agent_retry_backoff_seconds * (2**attempt)
+            delay = min(raw_delay, settings.agent_retry_max_backoff_seconds)
+            if delay > 0:
+                await asyncio.sleep(random.uniform(0, delay))
 
     assert last_error is not None
     raise last_error
+
+
+def _accumulate_usage(results: list[AgentResult]) -> dict[str, Any]:
+    """合并多个子 Agent 的 token 用量与估算成本。"""
+    usage: dict[str, Any] = {}
+    for result in results:
+        if not result.usage:
+            continue
+        for key in ("prompt_tokens", "completion_tokens", "llm_calls"):
+            usage[key] = int(usage.get(key, 0)) + int(result.usage.get(key, 0))
+        usage["cost_usd"] = round(
+            float(usage.get("cost_usd", 0.0)) + float(result.usage.get("cost_usd", 0.0)), 8
+        )
+        usage["model"] = usage.get("model") or result.usage.get("model", "")
+    if usage:
+        usage["total_tokens"] = usage.get("prompt_tokens", 0) + usage.get("completion_tokens", 0)
+    return usage
+
+
+def _apply_output_guardrail(result: AgentResult) -> AgentResult:
+    """输出护栏兜底：系统提示泄露整段替换；PII/密钥脱敏并记录标记。"""
+    verdict = check_output(result.answer)
+    flags = list(result.guardrail_flags)
+    updates: dict[str, Any] = {}
+    if not verdict.allowed:
+        updates["answer"] = verdict.text
+        for reason in verdict.reasons:
+            if f"output_blocked:{reason}" not in flags:
+                flags.append(f"output_blocked:{reason}")
+    elif verdict.reasons:
+        updates["answer"] = verdict.text
+        for reason in verdict.reasons:
+            if f"output_masked:{reason}" not in flags:
+                flags.append(f"output_masked:{reason}")
+    if not updates:
+        return result
+    updates["guardrail_flags"] = flags
+    return result.model_copy(update=updates)
 
 
 def _merge(results: list[AgentResult]) -> AgentResult:
@@ -284,6 +326,11 @@ def _merge(results: list[AgentResult]) -> AgentResult:
         error_message=(
             "; ".join(message for _, message in errors if message) or None
         ),
+        usage=_accumulate_usage(results),
+        guardrail_flags=list(
+            dict.fromkeys(flag for result in results for flag in result.guardrail_flags)
+        ),
+        memory_used=list(dict.fromkeys(item for result in results for item in result.memory_used)),
     )
 
 
@@ -308,6 +355,12 @@ def build_supervisor(
 
     async def route(state: CaseState) -> dict[str, Any]:
         request = AgentRequest.model_validate(state["request"])
+        verdict = check_input(request.message)
+        if not verdict.allowed:
+            logger.warning("input_guardrail_blocked", categories=verdict.categories)
+            return {"results": [blocked_result(verdict).model_dump()]}
+        if verdict.sanitized and verdict.sanitized != request.message:
+            request = request.model_copy(update={"message": verdict.sanitized})
         intents = classify(request)
         if intents == [Intent.UNKNOWN]:
             llm_intents = await classify_with_llm(request.message, request.scope)
@@ -326,7 +379,7 @@ def build_supervisor(
             use_tools = (
                 intent == Intent.AFTER_SALES
                 and settings.agent_tool_calling_enabled
-                and settings.has_api_key
+                and settings.has_llm
                 and bool(request.customer_id)
                 and _should_use_tools(request)
             )
@@ -374,7 +427,8 @@ def build_supervisor(
 
     async def merge(state: CaseState) -> dict[str, Any]:
         results = [AgentResult.model_validate(item) for item in state["results"]]
-        return {"final": _merge(results).model_dump()}
+        final = _apply_output_guardrail(_merge(results))
+        return {"final": final.model_dump()}
 
     builder = StateGraph(CaseState)
     builder.add_node("route", route)

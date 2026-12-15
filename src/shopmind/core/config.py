@@ -30,6 +30,35 @@ class Settings(BaseSettings):
     openai_base_url: str = "https://api.deepseek.com/v1"
     chat_model: str = "deepseek-chat"
 
+    # 模型服务：openai / deepseek（云端 OpenAI 兼容）或 vllm / ollama（本地推理服务）
+    llm_provider: str = "openai"
+    vllm_base_url: str = "http://127.0.0.1:8000/v1"
+    vllm_model: str = "Qwen/Qwen2.5-7B-Instruct"
+    ollama_base_url: str = "http://127.0.0.1:11434/v1"
+    ollama_model: str = "qwen2.5:7b"
+
+    # Embedding：auto/hash=离线哈希向量（不调外部接口，聊天网关通常没有 /embeddings）；
+    # 只有显式 openai 才走 OpenAI 兼容的 /embeddings（需支持该端点的网关或 vLLM/Ollama）
+    embedding_provider: str = "auto"
+    embedding_model: str = "text-embedding-3-small"
+    embedding_dim: int = Field(default=64, ge=8, le=4096)
+
+    # 混合检索（BM25 + 稠密向量 + RRF + 轻量 Rerank）
+    retrieval_top_k: int = Field(default=3, ge=1, le=10)
+
+    # 护栏：输入注入检测 / 输出泄露与 PII 脱敏
+    guardrails_enabled: bool = True
+    guardrail_max_input_chars: int = Field(default=2000, ge=50, le=20000)
+
+    # 记忆：短期=checkpoint 历史（按上下文预算裁剪）；长期=按用户的偏好存储
+    memory_enabled: bool = True
+    memory_max_items: int = Field(default=5, ge=1, le=20)
+    history_max_messages: int = Field(default=12, ge=1, le=100)
+    history_max_chars: int = Field(default=4000, ge=100, le=100000)
+
+    # 成本：同一问题的 LLM 分类结果缓存（秒），0 表示不缓存
+    llm_cache_ttl_seconds: int = Field(default=300, ge=0)
+
     # 可观测性：留空即关闭，不产生外部连接
     sentry_dsn: SecretStr | None = None
     otel_exporter_otlp_endpoint: str | None = None
@@ -45,6 +74,7 @@ class Settings(BaseSettings):
     agent_node_timeout_seconds: float = Field(default=15.0, gt=0)
     agent_max_retries: int = Field(default=1, ge=0, le=5)
     agent_retry_backoff_seconds: float = Field(default=0.2, ge=0)
+    agent_retry_max_backoff_seconds: float = Field(default=5.0, ge=0)
     agent_recursion_limit: int = Field(default=20, ge=1, le=100)
 
     # LLM 工具调用（售后 PoC）：默认关闭，开启后仅对多步/模糊售后请求生效
@@ -85,6 +115,12 @@ class Settings(BaseSettings):
     def has_api_key(self) -> bool:
         """密钥留空时仍可导入应用（方便跑测试），真正调用模型前再报错。"""
         return _secret_value(self.openai_api_key) is not None
+
+    @property
+    def has_llm(self) -> bool:
+        """云端模型需要密钥；本地 vLLM / Ollama 无需密钥即可调用。"""
+        local = (self.llm_provider or "").strip().lower() in {"vllm", "ollama"}
+        return self.has_api_key or local
 
     @property
     def oidc_enabled(self) -> bool:

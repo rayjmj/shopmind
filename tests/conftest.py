@@ -23,3 +23,21 @@ def _isolate_external_services(monkeypatch):
         "auth_required",
     ):
         monkeypatch.setattr(settings, field, None)
+    monkeypatch.setattr(settings, "llm_provider", "openai", raising=False)
+    monkeypatch.setattr(settings, "agent_tool_calling_enabled", False, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _reset_runtime_caches():
+    """长期记忆 / 分类缓存 / 检索器是进程内单例，测试之间必须重置，避免互相污染。"""
+    from shopmind.repositories.policies import reset_policy_retriever
+    from shopmind.services.cache import reset_intent_cache
+    from shopmind.services.memory import reset_memory_store
+
+    reset_memory_store()
+    reset_intent_cache()
+    reset_policy_retriever()
+    yield
+    reset_memory_store()
+    reset_intent_cache()
+    reset_policy_retriever()

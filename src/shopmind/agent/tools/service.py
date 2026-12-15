@@ -6,7 +6,7 @@ from typing import Any
 from langchain_core.tools import BaseTool, tool
 
 from shopmind.repositories.orders import OrderRepository
-from shopmind.repositories.policies import search_policies
+from shopmind.repositories.policies import search_policies_hybrid
 
 
 def _dump(data: Any) -> str:
@@ -70,8 +70,8 @@ def build_service_tools(
 
     @tool
     async def ask_policy(question: str) -> str:
-        """查询平台售后政策，例如退货、过敏、运费、退款时效。"""
-        policies = search_policies(question)
+        """查询平台售后政策，例如退货、过敏、运费、退款时效（BM25+向量混合召回后重排）。"""
+        policies = await search_policies_hybrid(question)
         return _dump(
             {
                 "policies": [
@@ -79,6 +79,7 @@ def build_service_tools(
                         "id": policy["id"],
                         "title": policy["title"],
                         "content": policy["content"],
+                        "retrieval": policy.get("retrieval", {}),
                     }
                     for policy in policies
                 ],
