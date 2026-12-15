@@ -129,3 +129,29 @@ class ApprovalRecord(Base):
         DateTime(timezone=True), server_default=func.now()
     )
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class KbDocumentRecord(Base):
+    """RAG 知识库文档清单：原文/文件是事实源，这里记录内容哈希与入库状态。
+
+    增量入库靠 content_hash + config_hash 判断是否需要重算向量；
+    文件删除后这里置 status=deleted 并清掉对应 chunk 向量。
+    """
+
+    __tablename__ = "kb_documents"
+
+    doc_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    title: Mapped[str] = mapped_column(String(255))
+    source: Mapped[str] = mapped_column(String(512), default="")
+    content_hash: Mapped[str] = mapped_column(String(64), default="")
+    config_hash: Mapped[str] = mapped_column(String(64), default="")
+    status: Mapped[str] = mapped_column(String(16), default="active", index=True)
+    chunk_count: Mapped[int] = mapped_column(Integer, default=0)
+    char_count: Mapped[int] = mapped_column(Integer, default=0)
+    embedding_provider: Mapped[str] = mapped_column(String(32), default="")
+    embedding_model: Mapped[str] = mapped_column(String(128), default="")
+    embedding_dim: Mapped[int] = mapped_column(Integer, default=0)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    ingested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

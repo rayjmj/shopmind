@@ -1,0 +1,14 @@
+{"id": "kb-001", "query": "签收超过 7 天还能退货吗", "expected_docs": ["faq/常见售后问题FAQ.md", "01_退换货总则.md"], "expected_terms": ["7 天", "七天"]}
+{"id": "kb-002", "query": "拆封的化妆品用后过敏了怎么处理", "expected_docs": ["01_退换货总则.md", "faq/常见售后问题FAQ.md"], "expected_terms": ["过敏"]}
+{"id": "kb-003", "query": "退款审核通过后几天到账", "expected_docs": ["02_退款时效与到账.md", "faq/常见售后问题FAQ.md"], "expected_terms": ["1-3 个工作日"]}
+{"id": "kb-004", "query": "为什么退款金额比实付少", "expected_docs": ["02_退款时效与到账.md", "faq/常见售后问题FAQ.md"], "expected_terms": ["优惠券", "满减"]}
+{"id": "kb-005", "query": "七天无理由退货运费谁承担", "expected_docs": ["03_运费与配送时效.md", "faq/常见售后问题FAQ.md"], "expected_terms": ["消费者"]}
+{"id": "kb-006", "query": "预售和定制商品多久发货", "expected_docs": ["03_运费与配送时效.md"], "expected_terms": ["30 天", "商品详情页"]}
+{"id": "kb-007", "query": "手机电池保修多久", "expected_docs": ["04_商品保修与维修.md"], "expected_terms": ["6 个月"]}
+{"id": "kb-008", "query": "人为损坏可以保修吗，维修怎么收费", "expected_docs": ["04_商品保修与维修.md", "faq/常见售后问题FAQ.md"], "expected_terms": ["人为"]}
+{"id": "kb-009", "query": "发票抬头填错了怎么重开", "expected_docs": ["05_发票与价保.md"], "expected_terms": ["重开"]}
+{"id": "kb-010", "query": "商品降价了怎么申请价格保护", "expected_docs": ["05_发票与价保.md"], "expected_terms": ["价保", "价格保护"]}
+{"id": "kb-011", "query": "消费积分怎么累积，多少积分抵一元", "expected_docs": ["06_会员积分与优惠券.md"], "expected_terms": ["100 积分", "1 积分"]}
+{"id": "kb-012", "query": "金卡会员有什么权益", "expected_docs": ["06_会员积分与优惠券.md"], "expected_terms": ["优先审核", "退换货"]}
+{"id": "kb-013", "query": "商城支持哪些支付方式", "expected_docs": ["07_支付与账户安全.md"], "expected_terms": ["微信支付", "支付宝"]}
+{"id": "kb-014", "query": "怎样判断是不是诈骗短信索要验证码", "expected_docs": ["07_支付与账户安全.md"], "expected_terms": ["短信验证码", "验证码"]}

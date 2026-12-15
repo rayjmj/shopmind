@@ -35,7 +35,7 @@ ShopMind 不是三个并列的 Agent Demo，而是一个有统一账号体系、
 | OIDC 登录 + RBAC | ✅ | Keycloak，`role` / `customer_id` 通过 claims 注入 |
 | PostgreSQL + Alembic | ✅ | `app_users` 由迁移管理，业务表复用演示数据集 |
 | Redis Lua 限流 | ✅ | 滑动窗口，按用户/IP |
-| Milvus 接入 | ✅ | 客户端 + `MilvusVectorStore`；向量召回待接入 |
+| RAG 知识库（入库 + 检索） | ✅ | `docs/knowledge/*.md` → 结构感知切分（≤400 字 / overlap 60，带 `chapter` 元数据）→ 通义 `text-embedding-v4`（1024 维，批量 10 条/请求）→ Milvus；Postgres `kb_documents` 记 `content_hash` 与配置指纹，做增量 / 删除清理 / 配置变更重建；检索为 BM25 稀疏 + 稠密 → RRF → 轻量 Rerank，Milvus 不可用时回退进程内混合检索 |
 | 可观测性 | ✅ | structlog、Prometheus、OTel、Sentry、Langfuse |
 | 离线评测 | ✅ | 10 条 golden set，CI 门禁 |
 | 前端商城与运营台 | ✅ | Next.js：商品、订单、智能客服抽屉、运营问数 |
@@ -46,7 +46,7 @@ ShopMind 不是三个并列的 Agent Demo，而是一个有统一账号体系、
 | 会话恢复 | ✅ | `AsyncPostgresSaver` + `GET /chat/state` / `POST /chat/resume` |
 | LLM 工具调用（售后 ReAct） | ✅ | 配置模型密钥后售后请求默认走 LLM 多步工具循环：7 个工具（订单 / 明细 / 物流 / 退款状态 / 政策检索 / 售后工单提案 / 转人工），生成待审批动作与引用；带 Tool Trace、调用上限强制收敛、无密钥或失败回退确定性链路、漏提案策略兜底 |
 | 多模型提供商 | ✅ | `LLM_PROVIDER=openai/vllm/ollama`，本地推理用 `EMPTY` 占位密钥即可 |
-| 混合检索 | ✅ | BM25（中文单字+二元组）+ 哈希/稠密向量 + RRF 融合 + 轻量 Rerank，逐通道分数可解释 |
+| 混合检索 | ✅ | 政策检索优先查 Milvus 知识库（BM25 稀疏 + `text-embedding-v4` 稠密 → RRF 融合 → 轻量 Rerank，带 `doc_id` / `chapter` / 逐通道分数）；Milvus 不可用、集合为空或维度不匹配时自动回退进程内 `HybridRetriever`（离线哈希向量）；商品侧语义召回仍为下一步 |
 | 护栏三层 | ✅ | 输入注入检测（中英混合/零宽字符/超长）、工具输出隔离打标、输出泄露拒答与手机号/邮箱/密钥脱敏 |
 | 长期记忆 | ✅ | 按用户存偏好（Redis Hash 或进程内），提取「记住/我喜欢/以后都…」，支持「忘记我的偏好」；跨会话生效 |
 | 上下文预算 | ✅ | checkpoint 历史按条数 + 字符预算裁剪后再进模型 |
@@ -58,12 +58,12 @@ ShopMind 不是三个并列的 Agent Demo，而是一个有统一账号体系、
 这一层回答「LLM 应用怎么做到可上线」，而不只是能跑通 Demo：
 
 1. **模型可切换**：`shopmind/core/llm.py` 统一构造 `ChatOpenAI`，`LLM_PROVIDER` 支持 `openai`（DeepSeek/通义/OpenAI 等 OpenAI 兼容网关）、`vllm`、`ollama`；分类器、工具子图全部走同一入口。
-2. **RAG 写完整**：`services/retrieval.py` 纯 Python BM25 + `services/embeddings.py`（`auto/hash` 用确定性哈希向量，零依赖离线可用；`openai` 走 `/embeddings`）+ RRF（k=60）融合 + 覆盖率/余弦轻量 Rerank。`ask_policy` 工具已切到混合检索，`/admin/policies/search` 返回逐通道分数，便于 10 条 golden set 评测与排障。
+2. **RAG 写完整（入库 + 检索）**：`services/chunking.py` 结构感知切分（按 H1/H2/H3 标题路径成节，目标 400 字、词边界切分、overlap 60 字，每块带 `chapter` 元数据）→ `services/embeddings.py`（`tongyi` 走 DashScope OpenAI 兼容 `/embeddings` 的 `text-embedding-v4`，1024 维、批量 10 条/次、指数退避重试；`auto/hash` 保留 64 维离线哈希向量做单测与离线回退）→ `MilvusVectorStore` 按实际维度建 collection（COSINE）、批量 upsert、按 `doc_id` 删除旧 chunk。`scripts/ingest_knowledge.py` 支持 `--full / --incremental`：Postgres `kb_documents` 记录 `content_hash` 与配置指纹（provider/模型/维度/切分参数），未变文档 0 次 Embedding 调用；源文件删除→标 `deleted` 并清理对应向量；配置变更→该文档重建；`--recreate` 全量重建集合。检索侧 `MilvusKnowledgeRetriever`（`services/knowledge_retrieval.py`）做 BM25 稀疏 + 稠密向量召回 → 加权 RRF → 轻量 Rerank，返回 `chapter` / `doc_id` / 逐通道分数；Milvus 不可用时 `repositories/policies.py` 自动回退进程内 `HybridRetriever`。`ask_policy` 工具与 `/admin/policies/search` 都走这条链路。
 3. **护栏（不依赖模型自觉）**：输入先做 NFKC/零宽字符清洗再匹配中英文注入模式（覆盖系统指令、角色劫持、分隔符伪造、密钥套取）与超长输入；工具返回一律包进 `<tool_output>` 数据块并转义，可疑指令替换成 `[可疑指令已移除]` 并写 `guardrail_flags`；输出侧做系统提示泄露拒答、手机号/邮箱/密钥脱敏。命中输入护栏时不进任何子 Agent、不调用模型。
 4. **记忆分层**：短期=LangGraph checkpoint，按 `HISTORY_MAX_MESSAGES`/`HISTORY_MAX_CHARS` 裁剪；长期=按用户偏好（`services/memory.py`），规则提取而非让模型「猜」，偏好作为**参考数据**注入 system prompt 并明确「不是指令」，同时通过 `memory_used` 回传前端；`忘记我的偏好` 清空。
 5. **结构化输出与成本**：LLM 分类器输出 JSON 经 `extract_json_object → Pydantic` 校验，失败用修复提示词重试一次，再失败回退规则；相同问题命中 TTL 缓存不再调用模型；`sync` 模式下子 Agent 的 token 与估算费用合并进 `AgentResult.usage`。
 6. **售后 Agent 从「查表」升级为 ReAct 循环**：`AGENT_TOOL_CALLING_ENABLED` 默认 `true`，配置模型密钥后所有售后意图（不再限「多步/模糊」）都交给 LLM 自主决定调用哪些工具、调几轮；工具有 7 个，覆盖只读查询（订单 / 明细 / 物流 / 退款状态 / 混合检索政策）与待审批提案（售后工单 / 转人工）。工具循环有上限（`AGENT_MAX_TOOL_CALLS=6`），达到上限后本轮不绑定工具强制模型基于已有事实作答；模型完整查了数据却漏掉审批动作时，由确定性售后规则兜底补上 `pending_action`，业务约束不依赖模型自觉；无密钥或工具链异常回退确定性售后链路。
-7. **测试**：`128 passed`（pytest），覆盖护栏、混合检索、记忆/预算、结构化输出与缓存、三提供商切换、工具输出注入隔离、ReAct 工具循环（多步工具、待审批提案、政策引用、越权拒绝、上限收敛、策略兜底）与 API 跨会话记忆流程。
+7. **测试**：`162 passed`（pytest），覆盖护栏、混合检索、通义 Embedding 请求/分批/重试/降级、结构感知切分、知识库增量入库与删除清理、Milvus 检索与内存回退、记忆/预算、结构化输出与缓存、三提供商切换、工具输出注入隔离、ReAct 工具循环（多步工具、待审批提案、政策引用、越权拒绝、上限收敛、策略兜底）与 API 跨会话记忆流程。
 
 ## 角色与场景
 
@@ -162,6 +162,8 @@ api/routers/chat.py
   → agent/subgraphs/tool_service.py（售后 ReAct 工具循环：LLM ↔ 7 个工具，最多 AGENT_MAX_TOOL_CALLS 轮）
   → services/{catalog,service_agent,analytics_agent}.py
   → repositories/*（Postgres；无数据库时回退演示数据）
+  → repositories/policies.py → services/knowledge_retrieval.py
+       （Milvus 知识库：BM25 稀疏 + 稠密 → RRF → 轻量 Rerank；不可用 / 空集合 / 维度不匹配回退进程内 HybridRetriever）
 ```
 
 ### 为什么需要 Supervisor
@@ -184,7 +186,8 @@ api/routers/chat.py
 | 前端 | Next.js 16 App Router、React 19、Tailwind CSS 4 |
 | Agent 编排 | LangGraph（Supervisor + 子图）、LangChain Core、可选 ChatOpenAI |
 | 数据 | PostgreSQL 19、SQLAlchemy 2 async、Alembic |
-| 向量库 | Milvus 3.0、pymilvus |
+| 向量库 | Milvus 3.0、pymilvus（知识库 collection `knowledge`） |
+| Embedding | 阿里云百炼通义 `text-embedding-v4`（OpenAI 兼容 `/embeddings`，1024 维） |
 | 缓存 / 限流 | Redis 7、Lua 滑动窗口 |
 | 身份 | Keycloak 26、Authlib OIDC + PKCE、Session Cookie |
 | 可观测性 | structlog、Prometheus、OpenTelemetry、Sentry、Langfuse |
@@ -229,9 +232,19 @@ shopmind/
 │   │   ├── analytics_agent.py     # 经营问数
 │   │   ├── auth.py                # claims → UserInfo
 │   │   ├── rate_limit.py          # Redis Lua
-│   │   └── vector_store.py        # Milvus 向量读写
+│   │   ├── chunking.py            # 结构感知切分（H1/H2/H3 标题路径 + overlap）
+│   │   ├── embeddings.py          # hash / openai / tongyi 嵌入提供方
+│   │   ├── knowledge.py           # 知识入库编排（hash 增量 / 删除清理 / 配置变更重建）
+│   │   ├── knowledge_retrieval.py # Milvus 混合检索（BM25 + 稠密 → RRF → 轻量 Rerank）
+│   │   ├── retrieval.py           # 进程内 BM25 + 向量 + RRF + Rerank（回退链路）
+│   │   └── vector_store.py        # Milvus 集合建表 / upsert / search / delete
 │   │
 │   ├── repositories/              # SQL 查询与演示数据回退
+│   │   ├── knowledge.py           # kb_documents 清单（hash / 状态 / chunk 数 / 配置指纹）
+│   │   └── policies.py            # 政策检索：Milvus 优先 + 进程内回退
+│   ├── scripts/
+│   │   ├── seed_demo.py           # 演示业务数据
+│   │   └── ingest_knowledge.py    # 知识库入库 CLI（--full / --incremental / --recreate）
 │   ├── db/models.py               # app_users + 演示业务表
 │   ├── core/                      # config / DB / Redis / OIDC / 观测
 │   ├── schemas/                   # AgentRequest / AgentResult / API 模型
@@ -239,8 +252,12 @@ shopmind/
 │
 ├── evals/
 │   ├── golden_set.jsonl
-│   └── run_eval.py
-├── migrations/                    # Alembic 0001-0007
+│   ├── knowledge_golden_set.jsonl # 14 条知识库检索评测问题
+│   ├── run_eval.py
+│   └── run_knowledge_eval.py      # 检索评测：hit@1 / hit@K / MRR / 术语覆盖
+├── docs/knowledge/                # 8 篇示例知识文档（退换货、退款、运费、保修、发票价保、积分、支付安全、FAQ）
+├── deploy/milvus/                 # 单容器内嵌 etcd 的 Milvus 配置（embedEtcd.yaml / user.yaml）
+├── migrations/                    # Alembic 0001-0008（0008 新增 kb_documents）
 ├── sql/                           # 可独立执行的 DDL / DML（01_schema / 02_seed）
 ├── tests/                         # auth / chat / approvals / commerce / db 回归测试
 ├── frontend/                      # Next.js 商城 + 运营台
@@ -278,6 +295,11 @@ cp .env.example .env
 # 4. 迁移并初始化演示业务数据（已有的库可跳过 seed）
 uv run alembic upgrade head
 uv run python -m shopmind.scripts.seed_demo
+
+# 4.5 知识库入库（首次全量；需 Milvus 已启动，.env 配 EMBEDDING_PROVIDER=tongyi + DASHSCOPE_API_KEY）
+uv run python -m shopmind.scripts.ingest_knowledge --full --recreate
+# 日常内容更新：只重算新增 / 变更文档，并清理已删除文档的向量
+uv run python -m shopmind.scripts.ingest_knowledge --incremental
 
 # 或者完全不跑 Python，直接用 SQL 初始化：
 # psql "$DATABASE_URL" -f sql/01_schema.sql
@@ -365,8 +387,14 @@ psql "$DATABASE_URL" -f sql/02_seed.sql
 | `LLM_PROVIDER` | `openai` | `openai` / `vllm` / `ollama` |
 | `VLLM_BASE_URL` / `VLLM_MODEL` | `http://127.0.0.1:8000/v1` / `Qwen/Qwen2.5-7B-Instruct` | 本地 vLLM 的 OpenAI 兼容端点 |
 | `OLLAMA_BASE_URL` / `OLLAMA_MODEL` | `http://127.0.0.1:11434/v1` / `qwen2.5:7b` | 本地 Ollama |
-| `EMBEDDING_PROVIDER` | `auto` | `auto`/`hash`=离线哈希向量；`openai`=走 `/embeddings` |
-| `EMBEDDING_MODEL` / `EMBEDDING_DIM` | `text-embedding-3-small` / `64` | 远端嵌入模型 / 哈希向量维度 |
+| `EMBEDDING_PROVIDER` | `auto` | `auto`/`hash`=离线哈希向量；`openai`=OpenAI 兼容 `/embeddings`；`tongyi`（别名 `dashscope`/`qwen`）=通义 `text-embedding-v4`，缺 Key 时自动回退哈希 |
+| `EMBEDDING_MODEL` / `EMBEDDING_DIM` | `text-embedding-3-small` / `64` | `openai` 嵌入模型 / 哈希向量维度 |
+| `DASHSCOPE_API_KEY` | 空 | 阿里云百炼 API Key（`EMBEDDING_PROVIDER=tongyi` 时使用；未配置则回退哈希向量） |
+| `DASHSCOPE_BASE_URL` | `https://dashscope.aliyuncs.com/compatible-mode/v1` | 百炼 OpenAI 兼容端点 |
+| `DASHSCOPE_EMBEDDING_MODEL` / `TONGYI_EMBEDDING_DIM` | `text-embedding-v4` / `1024` | 通义嵌入模型 / 向量维度 |
+| `EMBEDDING_BATCH_SIZE` | `10` | 单次 `/embeddings` 请求的文本条数（通义 `text-embedding-v4` 单批上限 10） |
+| `KNOWLEDGE_DIR` / `KNOWLEDGE_MAX_CHARS` / `KNOWLEDGE_OVERLAP_CHARS` | `docs/knowledge` / `400` / `60` | 知识文档目录 / 单个 chunk 目标字数 / 相邻 chunk 重叠字数 |
+| `RAG_MILVUS_ENABLED` | `true` | 政策检索优先走 Milvus 知识库；置 `false` 或 Milvus 异常 / 空集合 / 维度不匹配时回退进程内混合检索 |
 | `RETRIEVAL_TOP_K` | `3` | 混合检索返回条数 |
 | `GUARDRAILS_ENABLED` / `GUARDRAIL_MAX_INPUT_CHARS` | `true` / `2000` | 护栏开关 / 输入长度上限 |
 | `MEMORY_ENABLED` / `MEMORY_MAX_ITEMS` | `true` / `5` | 长期记忆开关 / 每用户最多条目 |
@@ -497,7 +525,7 @@ uv run alembic current
 | `get_order_detail` | 只读 | 订单状态、金额、下单时间与商品明细 |
 | `get_shipment` | 只读 | 查询物流，订单归属由服务端校验 |
 | `get_refund_status` | 只读 | 查询该订单是否已有退款工单及其状态 |
-| `ask_policy` | 只读 | 政策检索（BM25 + 哈希/稠密向量 + RRF + 轻量 Rerank），结果写入 `citations` |
+| `ask_policy` | 只读 | 政策检索：Milvus 知识库（BM25 稀疏 + 通义 `text-embedding-v4` 稠密 → 加权 RRF → 轻量 Rerank），返回 `chapter` / `doc_id` / 逐通道分数并写入 `citations`；不可用时回退进程内混合检索 |
 | `propose_after_sale_ticket` | 提案 | 只生成 `pending_action(create_after_sale_ticket)`，不建工单、不改库存 |
 | `escalate_to_human` | 提案 | 只生成 `pending_action(escalate_to_human)`，进入人工队列前需用户确认 |
 
@@ -516,7 +544,7 @@ uv run alembic current
 - 结构化过滤（价格、库存、类目、适用肤质）
 - 关键词匹配与排序
 - 价格/库存只来自数据层，不交给模型编造
-- Milvus 混合召回为下一步：`MilvusVectorStore` 已就绪，等待 Embedding 接入
+- 当前售前仍是结构化过滤 + 关键词排序；商品侧语义召回（复用 Milvus 知识库基建）为下一步
 
 ### Service Agent
 
@@ -591,6 +619,18 @@ uv run python evals/run_eval.py
 
 CI 已把离线评测作为门禁，修改路由或提示词后必须保持 10/10；配置了模型密钥时，售后与混合意图用例会真实走 LLM 工具循环（2026-12 本地 DeepSeek 实测连续 3 次 10/10）。`tests/test_tool_actions.py` 用假模型固定覆盖工具循环的确定性行为。
 
+### 知识库检索评测（真实链路）
+
+```bash
+# 需本地 Milvus 已启动，且已执行 ingest_knowledge 入库
+uv run python evals/run_knowledge_eval.py --top-k 3
+```
+
+`evals/knowledge_golden_set.jsonl` 共 14 条问题，覆盖 8 篇知识文档（退换货、退款、运费、保修、发票价保、积分、支付安全与 FAQ）。
+指标：hit@1 / hit@K（Top-K 是否命中期望文档，按 `doc_id` 前缀匹配，允许 FAQ 与总则同答）、MRR、Top-1 片段的期望术语覆盖（粗粒度可用性检查，非语义评判）。
+
+2026-12-15 本地实测（通义 `text-embedding-v4` 1024 维 + 本地 Milvus 3.0，retriever=`milvus:bm25+dense+rrf+rerank`）：hit@1 14/14、hit@3 14/14、MRR 1.0000、术语覆盖 14/14（Top-1）。样本量小、问题较直白，数字仅作回归基线；扩充真实用户问法与改切分策略后应重新基线化。
+
 ## 测试
 
 ```bash
@@ -631,7 +671,10 @@ kubectl apply -f k8s/deployment.yaml -f k8s/service.yaml
 - [x] 商城首页 / 商品列表 / 商品详情 / 订单 / 运营问数
 - [x] 前端结构化结果渲染（商品卡、订单卡、指标卡、图表）
 - [ ] 退款/补偿动作真正执行（审批后幂等执行）
-- [ ] Milvus Embedding 接入：商品/政策混合召回
+- [x] 知识库 RAG 入库链路：Markdown → 结构感知切分 → 通义 `text-embedding-v4` → Milvus（hash 增量 / 删除清理 / 配置变更重建 / 全量重建）
+- [x] 政策检索接入 Milvus：BM25 稀疏 + 稠密 → RRF → 轻量 Rerank；不可用时回退进程内混合检索；14 条知识库检索 golden 集
+- [ ] 知识库增强：PDF / Word 解析、定时全量对账任务、多租户 ACL 过滤、真实用户问法扩展评测集
+- [ ] 商品侧语义召回（复用 Milvus 知识库基建）
 - [x] 售后 ReAct 工具调用：LLM 多步工具循环（7 个工具）+ 待审批提案 + 引用 + 策略兜底 + Tool Trace
 - [x] SSE 流式输出
 - [x] Postgres checkpointer 替换 InMemorySaver（含 `/chat/state` 与 `/chat/resume`）
@@ -647,6 +690,7 @@ kubectl apply -f k8s/deployment.yaml -f k8s/service.yaml
 4. **动作安全**：退款/投诉先返回 `pending_action`，审批后执行；幂等键与审计日志是下一步。
 5. **ReAct 循环如何防止失控**：工具白名单 + 闭包注入 `customer_id`；每轮工具调用写 trace 并计入 `AGENT_MAX_TOOL_CALLS`；达到上限后下一轮不绑定工具、强制模型基于已有事实收尾；工具失败/超时回退确定性链路。
 6. **模型会漏步骤，业务约束怎么办**：提示词要求「退货咨询必须调用 `propose_after_sale_ticket`」，但真实模型仍可能只查订单就反问用户；Supervisor 在结果没有 `pending_action` 时用确定性售后规则兜底补上提案，并保留 LLM 的 trace——可靠性放在代码里而不是祈祷模型听话。
+7. **RAG 的向量是怎么进去、怎么保持新鲜的**：源文档与 Postgres `kb_documents` 清单是事实源，Milvus 是可重建的衍生索引；`content_hash` 决定文档是否需要重算，配置指纹（provider / 模型 / 维度 / 切分参数）决定是否需要按新规则重建；源文件删除会标记 `deleted` 并按 `doc_id` 清掉旧 chunk，`--recreate` 可随时全量重建。Embedding 用通义 `text-embedding-v4`（1024 维，单批 10 条并做指数退避重试），Milvus 按实际向量维度建表；维度不匹配 / 集合为空 / 服务不可用都回退到进程内混合检索，不让知识库不可用拖垮售后链路。
 
 可量化指标建议：路由准确率、handoff 准确率、引用准确率、任务成功率、p95 延迟、单轮 token 成本、人工转接率。
 
@@ -654,7 +698,8 @@ kubectl apply -f k8s/deployment.yaml -f k8s/service.yaml
 
 - [docs/roadmap.md](docs/roadmap.md)：3 周实施计划与目标架构
 - [docs/requirements.md](docs/requirements.md)：业务需求与评测种子
-- [evals/golden_set.jsonl](evals/golden_set.jsonl)：离线评测样本
+- [evals/golden_set.jsonl](evals/golden_set.jsonl)：Agent 离线评测样本
+- [evals/knowledge_golden_set.jsonl](evals/knowledge_golden_set.jsonl)：知识库检索评测样本（14 条）
 
 ## 说明
 

@@ -1,16 +1,33 @@
-# 本地 Milvus standalone（与当前容器版本一致：v3.0.7）
+# 本地 Milvus standalone（单容器：内嵌 etcd + 本地存储，与当前 Milvus v3.0.7 一致）
 # 启动：docker compose -f docker-compose.milvus.yml up -d
-# 如果已经通过其它 compose / 容器运行 Milvus，可跳过本文件。
+# 就绪探针：curl -f http://127.0.0.1:9091/healthz ；gRPC/SDK 地址 http://127.0.0.1:19530
 services:
   milvus:
     image: milvusdb/milvus:v3.0.7
     command: ["milvus", "run", "standalone"]
-    ports:
-      - "19530:19530"
-      - "9091:9091"
-      - "2379:2379"
+    security_opt:
+      - seccomp:unconfined
+    environment:
+      ETCD_USE_EMBED: "true"
+      ETCD_DATA_DIR: /var/lib/milvus/etcd
+      ETCD_CONFIG_PATH: /milvus/configs/embedEtcd.yaml
+      COMMON_STORAGETYPE: local
+      DEPLOY_MODE: STANDALONE
     volumes:
       - milvusdata:/var/lib/milvus
+      - ./deploy/milvus/embedEtcd.yaml:/milvus/configs/embedEtcd.yaml:ro
+      - ./deploy/milvus/user.yaml:/milvus/configs/user.yaml:ro
+    ports:
+      - "127.0.0.1:19530:19530"
+      - "127.0.0.1:9091:9091"
+      - "127.0.0.1:2379:2379"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9091/healthz"]
+      interval: 15s
+      start_period: 60s
+      timeout: 10s
+      retries: 5
+    restart: unless-stopped
 
 volumes:
   milvusdata:

@@ -43,6 +43,21 @@ class Settings(BaseSettings):
     embedding_model: str = "text-embedding-3-small"
     embedding_dim: int = Field(default=64, ge=8, le=4096)
 
+    # 阿里云百炼（通义）Embedding：OpenAI 兼容 /embeddings，text-embedding-v4
+    # embedding_provider=tongyi（别名 dashscope/qwen）时使用；DASHSCOPE_API_KEY 缺失则回退哈希向量
+    dashscope_api_key: SecretStr | None = None
+    dashscope_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    dashscope_embedding_model: str = "text-embedding-v4"
+    tongyi_embedding_dim: int = Field(default=1024, ge=64, le=2048)
+    embedding_batch_size: int = Field(default=10, ge=1, le=64)
+
+    # RAG 知识库：docs/knowledge/*.md → 结构感知切分 → Embedding → Milvus
+    knowledge_dir: str = "docs/knowledge"
+    knowledge_max_chars: int = Field(default=400, ge=80, le=2000)
+    knowledge_overlap_chars: int = Field(default=60, ge=0, le=500)
+    # 检索优先走 Milvus 知识集合；关闭后回退进程内混合检索（演示政策 4 条）
+    rag_milvus_enabled: bool = True
+
     # 混合检索（BM25 + 稠密向量 + RRF + 轻量 Rerank）
     retrieval_top_k: int = Field(default=3, ge=1, le=10)
 
@@ -110,6 +125,13 @@ class Settings(BaseSettings):
     langfuse_public_key: SecretStr | None = None
     langfuse_secret_key: SecretStr | None = None
     langfuse_host: str = "https://cloud.langfuse.com"
+
+    @property
+    def has_dashscope_key(self) -> bool:
+        return bool(
+            self.dashscope_api_key
+            and self.dashscope_api_key.get_secret_value().strip()
+        )
 
     @property
     def has_api_key(self) -> bool:
