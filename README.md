@@ -11,6 +11,14 @@
 
 > 面向消费者与运营人员的多 Agent 电商助手：售前推荐、售后处理、经营问数，由 Supervisor 统一编排。
 
+![ShopMind 系统架构](docs/assets/architecture.svg)
+
+<p align="center">
+  <img src="docs/screenshots/store-home.png" alt="ShopMind 商城首页（本地运行截图）" width="860" />
+  <br/>
+  <sub>▲ 本地启动后截取的商城首页（Next.js 前端 + 真实后端接口，2026-12）</sub>
+</p>
+
 ShopMind 不是三个并列的 Agent Demo，而是一个有统一账号体系、权限边界、共享数据层和可观测性闭环的电商智能体平台：
 
 - **消费者端**：商品搜索推荐、订单物流、退换货政策、投诉转人工
@@ -36,7 +44,7 @@ ShopMind 不是三个并列的 Agent Demo，而是一个有统一账号体系、
 | 审批执行接口 | ✅ | `approvals` 落库 + `POST /approvals/{id}/decision`，审批后写 `tickets` |
 | 流式 SSE | ✅ | `POST /chat/stream`，事件 `start → meta → delta* → result → done` |
 | 会话恢复 | ✅ | `AsyncPostgresSaver` + `GET /chat/state` / `POST /chat/resume` |
-| LLM 工具调用 | ✅ | 售后 PoC：`list_recent_orders` / `get_shipment` / `ask_policy`，带 Tool Trace 与确定性回退 |
+| LLM 工具调用（售后 ReAct） | ✅ | 配置模型密钥后售后请求默认走 LLM 多步工具循环：7 个工具（订单 / 明细 / 物流 / 退款状态 / 政策检索 / 售后工单提案 / 转人工），生成待审批动作与引用；带 Tool Trace、调用上限强制收敛、无密钥或失败回退确定性链路、漏提案策略兜底 |
 | 多模型提供商 | ✅ | `LLM_PROVIDER=openai/vllm/ollama`，本地推理用 `EMPTY` 占位密钥即可 |
 | 混合检索 | ✅ | BM25（中文单字+二元组）+ 哈希/稠密向量 + RRF 融合 + 轻量 Rerank，逐通道分数可解释 |
 | 护栏三层 | ✅ | 输入注入检测（中英混合/零宽字符/超长）、工具输出隔离打标、输出泄露拒答与手机号/邮箱/密钥脱敏 |
@@ -54,7 +62,8 @@ ShopMind 不是三个并列的 Agent Demo，而是一个有统一账号体系、
 3. **护栏（不依赖模型自觉）**：输入先做 NFKC/零宽字符清洗再匹配中英文注入模式（覆盖系统指令、角色劫持、分隔符伪造、密钥套取）与超长输入；工具返回一律包进 `<tool_output>` 数据块并转义，可疑指令替换成 `[可疑指令已移除]` 并写 `guardrail_flags`；输出侧做系统提示泄露拒答、手机号/邮箱/密钥脱敏。命中输入护栏时不进任何子 Agent、不调用模型。
 4. **记忆分层**：短期=LangGraph checkpoint，按 `HISTORY_MAX_MESSAGES`/`HISTORY_MAX_CHARS` 裁剪；长期=按用户偏好（`services/memory.py`），规则提取而非让模型「猜」，偏好作为**参考数据**注入 system prompt 并明确「不是指令」，同时通过 `memory_used` 回传前端；`忘记我的偏好` 清空。
 5. **结构化输出与成本**：LLM 分类器输出 JSON 经 `extract_json_object → Pydantic` 校验，失败用修复提示词重试一次，再失败回退规则；相同问题命中 TTL 缓存不再调用模型；`sync` 模式下子 Agent 的 token 与估算费用合并进 `AgentResult.usage`。
-6. **测试**：`125 passed`（pytest），覆盖护栏、混合检索、记忆/预算、结构化输出与缓存、三提供商切换、工具输出注入隔离与 API 跨会话记忆流程。
+6. **售后 Agent 从「查表」升级为 ReAct 循环**：`AGENT_TOOL_CALLING_ENABLED` 默认 `true`，配置模型密钥后所有售后意图（不再限「多步/模糊」）都交给 LLM 自主决定调用哪些工具、调几轮；工具有 7 个，覆盖只读查询（订单 / 明细 / 物流 / 退款状态 / 混合检索政策）与待审批提案（售后工单 / 转人工）。工具循环有上限（`AGENT_MAX_TOOL_CALLS=6`），达到上限后本轮不绑定工具强制模型基于已有事实作答；模型完整查了数据却漏掉审批动作时，由确定性售后规则兜底补上 `pending_action`，业务约束不依赖模型自觉；无密钥或工具链异常回退确定性售后链路。
+7. **测试**：`128 passed`（pytest），覆盖护栏、混合检索、记忆/预算、结构化输出与缓存、三提供商切换、工具输出注入隔离、ReAct 工具循环（多步工具、待审批提案、政策引用、越权拒绝、上限收敛、策略兜底）与 API 跨会话记忆流程。
 
 ## 角色与场景
 
@@ -150,6 +159,7 @@ api/routers/chat.py
   → services/chat.py（构造 AgentRequest，挂 Langfuse callback）
   → agent/supervisor.py（路由 + 合并）
   → agent/subgraphs/{shopping,service,analyst}.py
+  → agent/subgraphs/tool_service.py（售后 ReAct 工具循环：LLM ↔ 7 个工具，最多 AGENT_MAX_TOOL_CALLS 轮）
   → services/{catalog,service_agent,analytics_agent}.py
   → repositories/*（Postgres；无数据库时回退演示数据）
 ```
@@ -209,7 +219,7 @@ shopmind/
 │   │   └── subgraphs/
 │   │       ├── shopping.py
 │   │       ├── service.py
-│   │       ├── tool_service.py    # LLM 工具调用 PoC
+│   │       ├── tool_service.py    # 售后 ReAct 工具循环（LLM ↔ tools）
 │   │       └── analyst.py
 │   │
 │   ├── services/
@@ -333,7 +343,7 @@ psql "$DATABASE_URL" -f sql/02_seed.sql
 |---|---|---|
 | `ENVIRONMENT` | `local` | 日志/追踪环境名 |
 | `LOG_LEVEL` | `INFO` | 日志级别 |
-| `OPENAI_API_KEY` | 空 | 可选；仅 LLM 分类兜底使用 |
+| `OPENAI_API_KEY` | 空 | 可选；配置后启用 LLM 意图兜底与售后 ReAct 工具调用（无密钥时回退确定性链路） |
 | `OPENAI_BASE_URL` | `https://api.deepseek.com/v1` | OpenAI 兼容接口 |
 | `CHAT_MODEL` | `deepseek-chat` | 分类模型 |
 | `SESSION_SECRET` | 开发默认值 | 会话签名；启用 OIDC 必须替换 |
@@ -350,8 +360,8 @@ psql "$DATABASE_URL" -f sql/02_seed.sql
 | `AGENT_MAX_RETRIES` | `1` | 节点失败重试次数（指数退避） |
 | `AGENT_RETRY_BACKOFF_SECONDS` | `0.2` | 重试退避基数 |
 | `AGENT_RECURSION_LIMIT` | `20` | LangGraph 递归上限 |
-| `AGENT_TOOL_CALLING_ENABLED` | `false` | 是否启用售后 LLM 工具调用 PoC |
-| `AGENT_MAX_TOOL_CALLS` | `4` | 单次请求最大工具调用次数 |
+| `AGENT_TOOL_CALLING_ENABLED` | `true` | 配置模型密钥时售后请求默认走 LLM 工具调用；置 `false` 强制走确定性售后链路 |
+| `AGENT_MAX_TOOL_CALLS` | `6` | 单次请求最大工具调用次数；达到上限后本轮不绑定工具，强制模型基于已有结果作答 |
 | `LLM_PROVIDER` | `openai` | `openai` / `vllm` / `ollama` |
 | `VLLM_BASE_URL` / `VLLM_MODEL` | `http://127.0.0.1:8000/v1` / `Qwen/Qwen2.5-7B-Instruct` | 本地 vLLM 的 OpenAI 兼容端点 |
 | `OLLAMA_BASE_URL` / `OLLAMA_MODEL` | `http://127.0.0.1:11434/v1` / `qwen2.5:7b` | 本地 Ollama |
@@ -477,23 +487,28 @@ uv run alembic current
 - 显式设置 `recursion_limit`，避免异常循环
 - 最终结果统一由 Supervisor 返回，`handoff` 记录参与的子 Agent
 
-### LLM 工具调用（售后 PoC）
+### LLM 工具调用（售后 ReAct）
 
-开启 `AGENT_TOOL_CALLING_ENABLED=true` 后，多步/模糊售后请求会走 `tool_service` 子图：
+配置 `OPENAI_API_KEY` 后，售后请求默认进入 `tool_service` 子图：LLM 自主决定调用哪些工具、分几轮收集事实，再组织回答（`AGENT_TOOL_CALLING_ENABLED=false` 可强制回到确定性售后链路）。
 
-| 工具 | 作用 |
-|---|---|
-| `list_recent_orders` | 列出当前客户最近订单，确认“上周那单”等指代 |
-| `get_shipment` | 查询物流，订单归属由服务端校验 |
-| `ask_policy` | 查询售后政策 |
+| 工具 | 类型 | 作用 |
+|---|---|---|
+| `list_recent_orders` | 只读 | 列出当前客户最近订单，确认「上周那单」等指代 |
+| `get_order_detail` | 只读 | 订单状态、金额、下单时间与商品明细 |
+| `get_shipment` | 只读 | 查询物流，订单归属由服务端校验 |
+| `get_refund_status` | 只读 | 查询该订单是否已有退款工单及其状态 |
+| `ask_policy` | 只读 | 政策检索（BM25 + 哈希/稠密向量 + RRF + 轻量 Rerank），结果写入 `citations` |
+| `propose_after_sale_ticket` | 提案 | 只生成 `pending_action(create_after_sale_ticket)`，不建工单、不改库存 |
+| `escalate_to_human` | 提案 | 只生成 `pending_action(escalate_to_human)`，进入人工队列前需用户确认 |
 
-约束：
+约束与兜底（都不依赖模型自觉）：
 
-- `customer_id` 由闭包注入，不出现在工具参数 schema 里
-- 工具只读；退款/转人工仍返回 `pending_action`
-- 最多 `AGENT_MAX_TOOL_CALLS` 次工具调用
-- 失败/超时自动回退确定性售后链路
-- 每次调用写入 `tool_trace`，前端渲染为工具时间线
+- `customer_id` 由闭包注入，不出现在工具参数 schema 里；用别人的订单号提案会被拒绝并记为 error trace
+- 工具返回是不可信数据：先经 `sanitize_tool_output` 清洗、转义并包进 `<tool_output>` 数据块，再回填给模型
+- 最多 `AGENT_MAX_TOOL_CALLS` 次工具调用；达到上限后下一轮不绑定工具，强制模型收敛出最终回答（流程不靠模型停手）
+- 回答里没有明确「需要确认」时，服务端强制补一句，避免用户误以为审批动作已执行
+- 模型查完数据却漏掉审批动作时，**策略兜底**：Supervisor 调用确定性售后规则补上 `pending_action`（保留 LLM 的 `tool_trace`），保证「退货/退款必须进入待审批」这一业务约束
+- 无密钥、工具链异常或超时自动回退确定性售后链路；每次调用写入 `tool_trace`（工具名 / 参数 / 状态 / 耗时 / 结果摘要），前端渲染为工具时间线
 
 ### Shopping Agent
 
@@ -574,7 +589,7 @@ uv run python evals/run_eval.py
 - 是否需要审批
 - 后续扩展：工具调用轨迹、引用准确率、SQL 正确率、p95 延迟、单轮成本
 
-CI 已把离线评测作为门禁；修改路由或提示词后必须保持 10/10。
+CI 已把离线评测作为门禁，修改路由或提示词后必须保持 10/10；配置了模型密钥时，售后与混合意图用例会真实走 LLM 工具循环（2026-12 本地 DeepSeek 实测连续 3 次 10/10）。`tests/test_tool_actions.py` 用假模型固定覆盖工具循环的确定性行为。
 
 ## 测试
 
@@ -583,7 +598,7 @@ uv run pytest
 uv run pytest --cov=shopmind --cov-report=term-missing
 ```
 
-- 125 个测试（2026-12 增强后实测全部通过；原有覆盖率报告不再逐次维护）
+- 128 个测试（2026-12 增强后实测全部通过；原有覆盖率报告不再逐次维护）
 - `tests/conftest.py` 默认关闭数据库、Redis、Milvus、OIDC、Sentry、OTel、Langfuse 和模型密钥
 - SQL 仓储用 SQLite 覆盖真实查询路径
 - 限流用 fakeredis + Lua 覆盖
@@ -617,7 +632,7 @@ kubectl apply -f k8s/deployment.yaml -f k8s/service.yaml
 - [x] 前端结构化结果渲染（商品卡、订单卡、指标卡、图表）
 - [ ] 退款/补偿动作真正执行（审批后幂等执行）
 - [ ] Milvus Embedding 接入：商品/政策混合召回
-- [x] LLM 工具调用：售后子图 function calling PoC（只读工具 + Tool Trace）
+- [x] 售后 ReAct 工具调用：LLM 多步工具循环（7 个工具）+ 待审批提案 + 引用 + 策略兜底 + Tool Trace
 - [x] SSE 流式输出
 - [x] Postgres checkpointer 替换 InMemorySaver（含 `/chat/state` 与 `/chat/resume`）
 - [ ] 指标注册表 YAML + SQL AST 校验 + 行数/超时限制
@@ -630,6 +645,8 @@ kubectl apply -f k8s/deployment.yaml -f k8s/service.yaml
 2. **为什么用多 Agent**：三类任务的工具、权限、风险、评测口径不同；Supervisor 负责路由、合并与降级，避免一个超大 Agent 的上下文污染。
 3. **问数 Agent 如何可信**：固定指标集 + 口径引用 + 只读查询 + 离线评测；不让模型自由生成 SQL。
 4. **动作安全**：退款/投诉先返回 `pending_action`，审批后执行；幂等键与审计日志是下一步。
+5. **ReAct 循环如何防止失控**：工具白名单 + 闭包注入 `customer_id`；每轮工具调用写 trace 并计入 `AGENT_MAX_TOOL_CALLS`；达到上限后下一轮不绑定工具、强制模型基于已有事实收尾；工具失败/超时回退确定性链路。
+6. **模型会漏步骤，业务约束怎么办**：提示词要求「退货咨询必须调用 `propose_after_sale_ticket`」，但真实模型仍可能只查订单就反问用户；Supervisor 在结果没有 `pending_action` 时用确定性售后规则兜底补上提案，并保留 LLM 的 trace——可靠性放在代码里而不是祈祷模型听话。
 
 可量化指标建议：路由准确率、handoff 准确率、引用准确率、任务成功率、p95 延迟、单轮 token 成本、人工转接率。
 
